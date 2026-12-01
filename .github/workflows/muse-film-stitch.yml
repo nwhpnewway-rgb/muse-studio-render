@@ -52,20 +52,49 @@ jobs:
           import json, os, subprocess
           from pathlib import Path
 
+          def mask(val: str) -> None:
+              v = str(val or "").strip()
+              if v:
+                  print(f"::add-mask::{v}", flush=True)
+
           input_spec = os.environ.get("INPUT_SPEC", "").strip()
           input_fid = os.environ.get("INPUT_SPEC_FILE_ID", "").strip()
           client_raw = os.environ.get("CLIENT_PAYLOAD", "").strip()
+          spec_path = Path("work_stitch/spec.json")
+
+          mask(input_fid)
 
           if input_spec:
-              Path("work_stitch/spec.json").write_text(input_spec, encoding="utf-8")
+              spec_path.write_text(input_spec, encoding="utf-8")
           elif input_fid:
-              subprocess.run(["bash", "scripts/drive.sh", "fetch", input_fid, "work_stitch/spec.json"], check=True)
+              subprocess.run(["bash", "scripts/drive.sh", "fetch", input_fid, str(spec_path)], check=True)
           else:
               payload = json.loads(client_raw or "{}")
+              if isinstance(payload, dict):
+                  mask(payload.get("spec_file_id") or "")
+                  mask(payload.get("target_folder_id") or "")
+                  mask(payload.get("callback_url") or "")
               if isinstance(payload, dict) and payload.get("spec_file_id") and not payload.get("scenes"):
-                  subprocess.run(["bash", "scripts/drive.sh", "fetch", str(payload["spec_file_id"]), "work_stitch/spec.json"], check=True)
+                  subprocess.run(["bash", "scripts/drive.sh", "fetch", str(payload["spec_file_id"]), str(spec_path)], check=True)
               else:
-                  Path("work_stitch/spec.json").write_text(client_raw or "{}", encoding="utf-8")
+                  spec_path.write_text(client_raw or "{}", encoding="utf-8")
+          os.chmod(spec_path, 0o600)
+
+          spec = json.loads(spec_path.read_text(encoding="utf-8"))
+          if isinstance(spec, dict):
+              for key in (
+                  "spec_file_id",
+                  "target_folder_id",
+                  "callback_url",
+                  "bgm_file_id",
+                  "narration_file_id",
+                  "overlay_video_file_id",
+              ):
+                  mask(spec.get(key) or "")
+              for sc in spec.get("scenes") or []:
+                  if isinstance(sc, dict):
+                      mask(sc.get("file_id") or "")
+                      mask(sc.get("voice_file_id") or "")
           PY
           python3 scripts/muse_film_stitch.py --spec work_stitch/spec.json --work-dir work_stitch
           python3 - <<'PY'

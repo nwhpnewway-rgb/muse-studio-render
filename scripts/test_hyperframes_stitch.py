@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -240,6 +241,56 @@ class TestRenderHyperFramesBuilder(unittest.TestCase):
         self.assertEqual(len(fb["cues"]), 2)
         self.assertGreater(fb["inferred_end"], 5.0)
 
+    def test_pr_r2_omnivoice_timings_interop_and_deep_sanitize(self) -> None:
+        pr_r2_timings = {
+            "sample_rate": 24000,
+            "segments": [
+                {
+                    "index": 0,
+                    "id": "seg_01",
+                    "text": "Đoạn lời thoại mở đầu tiếng Việt.",
+                    "start_sec": 0.0,
+                    "end_sec": 3.2,
+                    "duration_sec": 3.2,
+                    "pause_after_ms": 220,
+                },
+                {
+                    "index": 1,
+                    "id": "seg_02",
+                    "start_sec": 3.42,
+                    "duration_sec": 2.5,
+                    "pause_after_ms": 200,
+                },
+            ],
+        }
+        spec = {
+            "template_id": "kinetic_caption",
+            "scenes": [
+                {"file_id": "SENSITIVE_SCENE_FID_01", "overlay": "Ignored because seg_01 has text"},
+                {"file_id": "SENSITIVE_SCENE_FID_02", "voice": "Câu thứ hai ghép tự động theo chỉ số."},
+            ],
+            "cues": [
+                {"text": "Safe cue", "file_id": "SENSITIVE_NESTED_FID", "callback_url": "https://example.com/secret"},
+            ],
+        }
+        norm = rh.normalize_timings(pr_r2_timings, spec, 6.0)
+        self.assertEqual(len(norm["cues"]), 2)
+        self.assertEqual(norm["cues"][0]["start"], 0.0)
+        self.assertEqual(norm["cues"][0]["speech_end"], 3.2)
+        self.assertAlmostEqual(norm["cues"][0]["end"], 3.42, places=2)
+        self.assertEqual(norm["cues"][0]["text"], "Đoạn lời thoại mở đầu tiếng Việt.")
+        self.assertEqual(norm["cues"][1]["start"], 3.42)
+        self.assertAlmostEqual(norm["cues"][1]["speech_end"], 5.92, places=2)
+        self.assertAlmostEqual(norm["cues"][1]["end"], 6.12, places=2)
+        self.assertEqual(norm["cues"][1]["text"], "Câu thứ hai ghép tự động theo chỉ số.")
+
+        sanitized = rh.sanitize_spec_for_html(spec)
+        self.assertNotIn("scenes", sanitized)
+        self.assertEqual(sanitized["template_id"], "kinetic_caption")
+        self.assertNotIn("SENSITIVE_SCENE_FID_01", json.dumps(sanitized))
+        self.assertNotIn("SENSITIVE_NESTED_FID", json.dumps(sanitized))
+        self.assertNotIn("callback_url", json.dumps(sanitized))
+
     def test_safe_extract_zip_blocks_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             bad_zip = Path(td) / "bad.zip"
@@ -281,6 +332,10 @@ class TestRenderHyperFramesBuilder(unittest.TestCase):
                     str(Path(td) / "work"),
                     "--out-dir",
                     str(Path(td) / "out"),
+                    "--ratio",
+                    "16:9",
+                    "--bgm-volume",
+                    "0.18",
                     "--dry-run",
                 ],
                 text=True,
@@ -291,6 +346,7 @@ class TestRenderHyperFramesBuilder(unittest.TestCase):
             res = json.loads(p.stdout)
             self.assertEqual(res["status"], "dry_run_ok")
             self.assertEqual(res["template"], "kinetic_caption")
+            self.assertEqual((res["width"], res["height"]), (1920, 1080))
             self.assertGreaterEqual(res["cue_count"], 1)
 
         af = rh.build_audio_mix_filter(12.0, has_voice=True, has_bgm=True, bgm_volume=0.14)
@@ -326,10 +382,19 @@ class TestMuseFilmStitch(unittest.TestCase):
             }
         ] * 2
         self.assertTrue(mfs.can_stream_copy(identical, [{}, {}], None))
+        self.assertFalse(mfs.can_stream_copy(identical, [{"overlay": "Hi"}, {}], None, overlay_mode="lower_third"))
+        self.assertFalse(mfs.can_stream_copy(identical, [{"overlay": "Hi"}, {}], None, overlay_mode="ass_burn"))
+        self.assertTrue(mfs.can_stream_copy(identical, [{"overlay": "Hi"}, {}], None, overlay_mode="none"))
+        self.assertTrue(mfs.can_stream_copy(identical, [{"overlay": "Hi"}, {}], None, overlay_mode="off"))
         self.assertFalse(mfs.can_stream_copy(identical, [{"duration_sec": 2.0}, {}], None))
         self.assertFalse(mfs.can_stream_copy(identical, [{}, {}], Path("bgm.mp3")))
         self.assertFalse(mfs.can_stream_copy(identical, [{}, {}], None, narration_path=Path("nar.wav")))
         self.assertFalse(mfs.can_stream_copy(identical, [{}, {}], None, scene_voices=[Path("v1.wav"), None]))
+
+        for enabled_mode in ("", "lower_third", "drawtext", "ass_burn", None):
+            self.assertTrue(mfs.overlays_enabled(enabled_mode))
+        for disabled_mode in ("none", "off", "false"):
+            self.assertFalse(mfs.overlays_enabled(disabled_mode))
 
     def test_master_audio_filter_modes(self) -> None:
         f_rep, nar_i, bgm_i = mfs.build_master_audio_filter(
@@ -357,10 +422,30 @@ class TestMuseFilmStitch(unittest.TestCase):
         self.assertIn("[amb_duck]", f_mix)
         self.assertIn("[bgm_duck]", f_mix)
 
+        f_nat_no_nar, nar_i0, bgm_i0 = mfs.build_master_audio_filter(
+            10.0,
+            has_narration=False,
+            narration_mode="native",
+            has_scene_audio=True,
+            has_bgm=False,
+        )
+        self.assertEqual((nar_i0, bgm_i0), (-1, -1))
+        self.assertIn("[0:a]", f_nat_no_nar)
+
+        f_nat_with_nar, _, _ = mfs.build_master_audio_filter(
+            10.0,
+            has_narration=True,
+            narration_mode="native",
+            has_scene_audio=True,
+            has_bgm=False,
+        )
+        self.assertIn("[1:a]", f_nat_with_nar)
+        self.assertNotIn("[amb_duck]", f_nat_with_nar)
+
         with self.assertRaises(ValueError):
             mfs.build_master_audio_filter(5.0, has_narration=True, narration_mode="invalid_mode")
 
-    def test_callback_payload_structure(self) -> None:
+    def test_callback_payload_structure_and_failure_callback(self) -> None:
         payload = mfs.build_callback_payload(
             {
                 "film_id": "FILM0042",
@@ -378,7 +463,66 @@ class TestMuseFilmStitch(unittest.TestCase):
         self.assertEqual(payload["status"], "COMPLETED")
         self.assertEqual(payload["qa_sheet_file_id"], "FID_QA")
         self.assertTrue(payload["qa_pass"])
+        self.assertEqual(payload["error"], "")
         self.assertAlmostEqual(payload["lufs"], -14.1)
+
+        fail_payload = mfs.build_callback_payload(
+            {"film_id": "FILM0042", "qa_pass": False},
+            run_url="https://example.com/runs/2",
+            status="FAILED",
+            error="stitch_or_qa_failed",
+        )
+        self.assertEqual(fail_payload["status"], "FAILED")
+        self.assertEqual(fail_payload["error"], "stitch_or_qa_failed")
+        self.assertFalse(fail_payload["qa_pass"])
+        self.assertEqual(fail_payload["film_id"], "FILM0042")
+
+        # Verify lookup_drive_file_id retries 2 attempts via drive.sh lookup (no hardcoded gdrive remote)
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], capture: bool = False, check: bool = True) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            out = "" if len(calls) == 1 else "FID_LOOKUP_OK\n"
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+        with mock.patch.object(mfs, "run", side_effect=fake_run):
+            fid = mfs.lookup_drive_file_id("FOLDER_01", "FINAL_Demo.mp4", retries=2, retry_delay=0.0)
+        self.assertEqual(fid, "FID_LOOKUP_OK")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], ["bash", "scripts/drive.sh", "lookup", "FOLDER_01", "FINAL_Demo.mp4"])
+
+        # Verify non-local failure sends silent FAILED callback before re-raising
+        with tempfile.TemporaryDirectory() as td:
+            spec_p = Path(td) / "spec.json"
+            spec_p.write_text(
+                json.dumps(
+                    {
+                        "film_id": "FILM_FAIL",
+                        "callback_url": "https://example.com/hook",
+                        "scenes": [{"file_id": "FID_CLIP_1"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sent: list[tuple[str, str, dict]] = []
+
+            def fake_send(url: str, sec: str, body: dict) -> None:
+                sent.append((url, sec, body))
+
+            with (
+                mock.patch.object(sys, "argv", ["muse_film_stitch.py", "--spec", str(spec_p), "--work-dir", str(Path(td) / "w")]),
+                mock.patch.dict("os.environ", {"MUSE_EXP_CALLBACK_SECRET": "sec", "GITHUB_RUN_URL": "https://example.com/r/9"}),
+                mock.patch.object(mfs, "run", side_effect=RuntimeError("qa_gate_failed:lufs")),
+                mock.patch.object(mfs, "send_callback", side_effect=fake_send),
+            ):
+                with self.assertRaises(RuntimeError):
+                    mfs.main()
+
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0][0], "https://example.com/hook")
+            self.assertEqual(sent[0][2]["status"], "FAILED")
+            self.assertEqual(sent[0][2]["error"], "qa_gate_failed")
+            self.assertFalse(sent[0][2]["qa_pass"])
 
     @unittest.skipUnless(HAS_FFMPEG, "ffmpeg/ffprobe not installed in VM")
     def test_synthetic_local_only_ffmpeg_e2e_stitch_and_hf_mux(self) -> None:

@@ -42,6 +42,7 @@ SAFE_SPEC_KEYS = {
     "width",
     "height",
     "template",
+    "template_id",
 }
 
 DATA_BLOCK_RE = re.compile(
@@ -115,9 +116,30 @@ def probe_duration(path: Path) -> float:
     return val
 
 
+def _strip_sensitive_nested(val: Any) -> Any:
+    if isinstance(val, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in val.items():
+            kl = str(k).lower()
+            if (
+                kl == "file_id"
+                or kl.endswith("_file_id")
+                or kl.endswith("_folder_id")
+                or kl.endswith("_secret")
+                or kl.endswith("_token")
+                or kl == "callback_url"
+            ):
+                continue
+            cleaned[k] = _strip_sensitive_nested(v)
+        return cleaned
+    if isinstance(val, list):
+        return [_strip_sensitive_nested(item) for item in val]
+    return val
+
+
 def sanitize_spec_for_html(spec: dict[str, Any]) -> dict[str, Any]:
-    """Keep only visual composition properties when embedding spec into HTML."""
-    return {k: v for k, v in spec.items() if k in SAFE_SPEC_KEYS}
+    """Keep only visual composition properties and strip any Drive/secret fields recursively."""
+    return {k: _strip_sensitive_nested(v) for k, v in spec.items() if k in SAFE_SPEC_KEYS}
 
 
 def _distribute_words(text: str, start: float, speech_end: float) -> list[dict[str, Any]]:
@@ -249,13 +271,41 @@ def normalize_timings(
         elif isinstance(raw_timings.get("words"), list) and raw_timings["words"]:
             cues = _group_words_into_cues(raw_timings["words"])
         elif isinstance(raw_timings.get("segments"), list) and raw_timings["segments"]:
-            for seg in raw_timings["segments"]:
-                if not isinstance(seg, dict):
-                    continue
-                st = max(0.0, float(seg.get("start") or 0.0))
-                en = max(st + 0.2, float(seg.get("end") or (st + 2.0)))
-                sp = max(st + 0.15, min(en, float(seg.get("speech_end") or en)))
+            scenes_list = spec.get("scenes") if isinstance(spec.get("scenes"), list) else []
+            raw_segs = [s for s in raw_timings["segments"] if isinstance(s, dict)]
+            for idx, seg in enumerate(raw_segs):
+                raw_st = seg.get("start_sec") if seg.get("start_sec") is not None else seg.get("start")
+                st = max(0.0, float(raw_st if raw_st is not None else 0.0))
+
+                raw_en = seg.get("end_sec") if seg.get("end_sec") is not None else seg.get("end")
+                if raw_en is None:
+                    raw_dur = seg.get("duration_sec") if seg.get("duration_sec") is not None else seg.get("duration")
+                    raw_en = st + max(0.2, float(raw_dur if raw_dur is not None else 2.0))
+                en_speech = max(st + 0.2, float(raw_en))
+
+                raw_sp = seg.get("speech_end") if seg.get("speech_end") is not None else seg.get("speechEnd")
+                sp = max(st + 0.15, float(raw_sp if raw_sp is not None else en_speech))
+
+                pause_s = max(0.0, float(seg.get("pause_after_ms") or 0.0) / 1000.0)
+                en = max(sp, en_speech + pause_s)
+                if idx + 1 < len(raw_segs):
+                    nxt_raw = (
+                        raw_segs[idx + 1].get("start_sec")
+                        if raw_segs[idx + 1].get("start_sec") is not None
+                        else raw_segs[idx + 1].get("start")
+                    )
+                    if nxt_raw is not None:
+                        nxt_st = float(nxt_raw)
+                        if nxt_st > sp:
+                            en = min(en, nxt_st)
+
                 txt = str(seg.get("text") or "").strip()
+                if not txt and scenes_list:
+                    pair_idx = seg["index"] if isinstance(seg.get("index"), int) else idx
+                    if 0 <= pair_idx < len(scenes_list) and isinstance(scenes_list[pair_idx], dict):
+                        sc = scenes_list[pair_idx]
+                        txt = str(sc.get("overlay") or sc.get("voice") or sc.get("text") or "").strip()
+
                 seg_words = seg.get("words")
                 if isinstance(seg_words, list) and seg_words:
                     cues.extend(_group_words_into_cues(seg_words))
@@ -443,7 +493,9 @@ def prepare_project(
         project_dir = safe_extract_zip(custom_zip, project_root)
         template_name = "custom_zip"
     else:
-        template_name = str(template_override or spec.get("template") or "clean_cinema").strip()
+        template_name = str(
+            template_override or spec.get("template_id") or spec.get("template") or "clean_cinema"
+        ).strip()
         if template_name not in VALID_TEMPLATES:
             raise ValueError(f"unsupported_template:{template_name}")
         src_dir = TEMPLATES_DIR / template_name
@@ -813,6 +865,8 @@ def main() -> None:
     ap.add_argument("--work-dir", default="work_hf")
     ap.add_argument("--out-dir", default="out_hf")
     ap.add_argument("--template", default="", help="Template override: clean_cinema | kinetic_caption | promo_card")
+    ap.add_argument("--ratio", default="", help="Aspect ratio override: 9:16 | 16:9 | 1:1")
+    ap.add_argument("--bgm-volume", type=float, default=None, help="BGM volume override (0.04..0.45)")
     ap.add_argument("--custom-zip", default="", help="Optional custom HyperFrames project zip")
     ap.add_argument("--voice", default="", help="Optional OmniVoice WAV narration")
     ap.add_argument("--timings", default="", help="Optional timings.json or tts_meta.json")
@@ -831,6 +885,12 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    if args.ratio:
+        spec["ratio"] = args.ratio
+        spec.pop("width", None)
+        spec.pop("height", None)
+    if args.bgm_volume is not None:
+        spec["bgm_volume"] = args.bgm_volume
     raw_task_id = args.task_id or str(spec.get("task_id") or "hf_job")
     task_id = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_task_id).strip("_") or "hf_job"
 

@@ -11,13 +11,24 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-VALID_NARRATION_MODES = ("replace", "mix_ambient")
+VALID_NARRATION_MODES = ("replace", "mix_ambient", "native")
+OVERLAY_DISABLED_MODES = {"none", "off", "false", "0", "disabled"}
+
+
+def overlays_enabled(overlay_mode: Any) -> bool:
+    if isinstance(overlay_mode, dict):
+        raw = overlay_mode.get("overlay_mode")
+    else:
+        raw = overlay_mode
+    mode = str(raw if raw is not None else "lower_third").strip().lower()
+    return mode not in OVERLAY_DISABLED_MODES
 
 
 def run(cmd: list[str], capture: bool = False, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -136,13 +147,15 @@ def can_stream_copy(
     narration_path: Path | None = None,
     scene_voices: list[Path | None] | None = None,
     overlay_video_path: Path | None = None,
+    overlay_mode: str = "lower_third",
 ) -> bool:
+    has_text_overlays = overlays_enabled(overlay_mode) and any((sc.get("overlay") or "").strip() for sc in scenes)
     if (
         bgm_path is not None
         or narration_path is not None
         or overlay_video_path is not None
         or any(v is not None for v in (scene_voices or []))
-        or any((sc.get("overlay") or "").strip() for sc in scenes)
+        or has_text_overlays
         or any(sc.get("duration_sec") is not None for sc in scenes)
         or not infos
     ):
@@ -175,6 +188,7 @@ def build_master_audio_filter(
     mode = str(narration_mode or "replace").strip().lower()
     if mode not in VALID_NARRATION_MODES:
         raise ValueError(f"invalid_narration_mode:{mode}")
+    effective_mode = "replace" if mode == "native" else mode
 
     dur = max(0.5, float(duration))
     fade_out_st = max(0.0, dur - 1.5)
@@ -192,7 +206,7 @@ def build_master_audio_filter(
 
     parts: list[str] = []
     if has_narration:
-        if mode == "mix_ambient" and has_scene_audio:
+        if effective_mode == "mix_ambient" and has_scene_audio:
             parts.append(
                 f"[{nar_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
                 f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},"
@@ -378,6 +392,7 @@ def stitch_film(
     narration_mode = str(spec.get("narration_mode") or "replace").strip().lower()
     if narration_mode not in VALID_NARRATION_MODES:
         raise ValueError(f"invalid_narration_mode:{narration_mode}")
+    overlay_mode = str(spec.get("overlay_mode") if spec.get("overlay_mode") is not None else "lower_third").strip().lower()
 
     if len(local_clips) != len(scenes) or not local_clips:
         raise RuntimeError("clip_count_mismatch")
@@ -394,7 +409,7 @@ def stitch_film(
     target_h = infos[0]["height"]
     target_fps = 0.0
 
-    if can_stream_copy(infos, scenes, bgm_path, narration_path, voices, overlay_video_path):
+    if can_stream_copy(infos, scenes, bgm_path, narration_path, voices, overlay_video_path, overlay_mode=overlay_mode):
         durations = [i["duration"] for i in infos]
         total_dur = sum(durations)
         concat_txt = work_dir / "concat.txt"
@@ -698,7 +713,7 @@ def stitch_film(
 
         lufs_mastered = master_audio_two_pass_lufs(premix_wav, mastered_wav)
 
-        has_overlay_text = any((sc.get("overlay") or "").strip() for sc in scenes)
+        has_overlay_text = overlays_enabled(overlay_mode) and any((sc.get("overlay") or "").strip() for sc in scenes)
         ass_file = work_dir / "captions.ass"
         if has_overlay_text:
             ass_text, _, _ = build_ass(ratio, scenes, norm_durations)
@@ -806,6 +821,7 @@ def stitch_film(
         "film_id": film_id,
         "title": title,
         "mode": mode,
+        "overlay_mode": overlay_mode,
         "narration_mode": narration_mode if narration_path else "",
         "has_narration": bool(narration_path and narration_path.is_file()),
         "has_bgm": bool(bgm_path and bgm_path.is_file()),
@@ -827,28 +843,72 @@ def stitch_film(
     return report
 
 
-def lookup_rclone_file_id(remote: str, folder_id: str, filename: str) -> str:
-    try:
-        p = run(["bash", "scripts/drive.sh", "lookup", folder_id, filename], capture=True)
-        return (p.stdout or "").strip()
-    except Exception:
-        return ""
+def lookup_drive_file_id(
+    folder_id: str,
+    filename: str,
+    *,
+    retries: int = 2,
+    retry_delay: float = 2.0,
+) -> str:
+    """Resolve uploaded Drive file ID via drive.sh auto-detected remote with retry."""
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        try:
+            p = run(["bash", "scripts/drive.sh", "lookup", folder_id, filename], capture=True, check=False)
+            fid = (p.stdout or "").strip()
+            if fid:
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    print(f"::add-mask::{fid}", flush=True)
+                return fid
+        except Exception:
+            pass
+        if attempt + 1 < attempts and retry_delay > 0:
+            time.sleep(retry_delay)
+    return ""
 
 
-def build_callback_payload(report: dict[str, Any], *, run_url: str = "", status: str = "COMPLETED") -> dict[str, Any]:
+def lookup_rclone_file_id(_remote: str, folder_id: str, filename: str) -> str:
+    """Backward-compatible alias delegating to drive.sh remote auto-detection."""
+    return lookup_drive_file_id(folder_id, filename)
+
+
+def build_callback_payload(
+    report: dict[str, Any],
+    *,
+    run_url: str = "",
+    status: str = "COMPLETED",
+    error: str = "",
+) -> dict[str, Any]:
     return {
-        "film_id": report["film_id"],
+        "film_id": str(report.get("film_id") or ""),
         "status": status,
-        "final_file_id": report.get("final_file_id", ""),
-        "qa_sheet_file_id": report.get("qa_sheet_file_id", ""),
-        "filename": report["filename"],
-        "duration_sec": report["duration_sec"],
-        "width": report["width"],
-        "height": report["height"],
+        "final_file_id": str(report.get("final_file_id") or ""),
+        "qa_sheet_file_id": str(report.get("qa_sheet_file_id") or ""),
+        "filename": str(report.get("filename") or ""),
+        "duration_sec": report.get("duration_sec", 0),
+        "width": report.get("width", 0),
+        "height": report.get("height", 0),
         "lufs": report.get("lufs"),
-        "qa_pass": bool(report.get("qa_pass", True)),
+        "qa_pass": bool(report.get("qa_pass", status == "COMPLETED")),
         "run_url": run_url,
+        "error": str(error or ""),
     }
+
+
+def _safe_error_code(exc: Exception) -> str:
+    msg = str(exc or "")
+    for known in (
+        "qa_gate_failed",
+        "clip_count_mismatch",
+        "scene_voice_count_mismatch",
+        "invalid_narration_mode",
+        "invalid_video_stream",
+        "invalid_duration",
+        "invalid_audio_duration",
+    ):
+        if known in msg:
+            return known
+    return "stitch_or_qa_failed"
 
 
 def send_callback(callback_url: str, callback_secret: str, payload: dict[str, Any]) -> None:
@@ -878,6 +938,11 @@ def main() -> None:
     work_dir = Path(args.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    film_id = str(spec.get("film_id") or "JOB")
+    callback_url = str(spec.get("callback_url") or os.environ.get("MUSE_EXP_CALLBACK_URL") or "").strip()
+    callback_secret = os.environ.get("MUSE_EXP_CALLBACK_SECRET", "")
+    run_url = os.environ.get("GITHUB_RUN_URL", "")
+
     scenes = spec.get("scenes") or []
     local_clips: list[Path] = []
     scene_voices: list[Path | None] = []
@@ -885,75 +950,91 @@ def main() -> None:
     narration_path: Path | None = None
     overlay_video_path: Path | None = None
 
-    if args.local_only:
-        for sc in scenes:
-            local_clips.append(Path(sc["local_path"]))
-            scene_voices.append(Path(sc["voice_local_path"]) if sc.get("voice_local_path") else None)
-        if spec.get("bgm_local_path"):
-            bgm_path = Path(spec["bgm_local_path"])
-        if spec.get("narration_local_path"):
-            narration_path = Path(spec["narration_local_path"])
-        if spec.get("overlay_video_local_path"):
-            overlay_video_path = Path(spec["overlay_video_local_path"])
-    else:
-        for idx, sc in enumerate(scenes):
-            dst = work_dir / f"in_scene_{idx + 1:02d}.mp4"
-            run(["bash", "scripts/drive.sh", "fetch", sc["file_id"], str(dst)])
-            local_clips.append(dst)
-            if sc.get("voice_file_id"):
-                vdst = work_dir / f"in_voice_{idx + 1:02d}.wav"
-                run(["bash", "scripts/drive.sh", "fetch", sc["voice_file_id"], str(vdst)])
-                scene_voices.append(vdst)
-            else:
-                scene_voices.append(None)
-        if spec.get("bgm_file_id"):
-            bgm_path = work_dir / "bgm_track.audio"
-            run(["bash", "scripts/drive.sh", "fetch", spec["bgm_file_id"], str(bgm_path)])
-        if spec.get("narration_file_id"):
-            narration_path = work_dir / "narration.wav"
-            run(["bash", "scripts/drive.sh", "fetch", spec["narration_file_id"], str(narration_path)])
-        if spec.get("overlay_video_file_id"):
-            overlay_video_path = work_dir / "overlay_video.webm"
-            run(["bash", "scripts/drive.sh", "fetch", spec["overlay_video_file_id"], str(overlay_video_path)])
+    try:
+        if args.local_only:
+            for sc in scenes:
+                local_clips.append(Path(sc["local_path"]))
+                scene_voices.append(Path(sc["voice_local_path"]) if sc.get("voice_local_path") else None)
+            if spec.get("bgm_local_path"):
+                bgm_path = Path(spec["bgm_local_path"])
+            if spec.get("narration_local_path"):
+                narration_path = Path(spec["narration_local_path"])
+            if spec.get("overlay_video_local_path"):
+                overlay_video_path = Path(spec["overlay_video_local_path"])
+        else:
+            for idx, sc in enumerate(scenes):
+                dst = work_dir / f"in_scene_{idx + 1:02d}.mp4"
+                run(["bash", "scripts/drive.sh", "fetch", sc["file_id"], str(dst)])
+                local_clips.append(dst)
+                if sc.get("voice_file_id"):
+                    vdst = work_dir / f"in_voice_{idx + 1:02d}.wav"
+                    run(["bash", "scripts/drive.sh", "fetch", sc["voice_file_id"], str(vdst)])
+                    scene_voices.append(vdst)
+                else:
+                    scene_voices.append(None)
+            if spec.get("bgm_file_id"):
+                bgm_path = work_dir / "bgm_track.audio"
+                run(["bash", "scripts/drive.sh", "fetch", spec["bgm_file_id"], str(bgm_path)])
+            if spec.get("narration_file_id"):
+                narration_path = work_dir / "narration.wav"
+                run(["bash", "scripts/drive.sh", "fetch", spec["narration_file_id"], str(narration_path)])
+            if spec.get("overlay_video_file_id"):
+                overlay_video_path = work_dir / "overlay_video.webm"
+                run(["bash", "scripts/drive.sh", "fetch", spec["overlay_video_file_id"], str(overlay_video_path)])
 
-    report = stitch_film(
-        spec,
-        work_dir,
-        local_clips,
-        bgm_path,
-        scene_voices=scene_voices,
-        narration_path=narration_path,
-        overlay_video_path=overlay_video_path,
-        run_qa=not args.skip_qa,
-    )
-
-    if not args.local_only:
-        target_folder_id = spec.get("target_folder_id") or os.environ.get("RESULTS_FOLDER_ID", "")
-        if target_folder_id:
-            env = dict(os.environ, RESULTS_FOLDER_ID=target_folder_id)
-            upload_paths = [
-                Path(report["output_path"]),
-                work_dir / f"REPORT_{report['film_id']}.json",
-            ]
-            if report.get("qa_sheet_path") and Path(report["qa_sheet_path"]).exists():
-                upload_paths.append(Path(report["qa_sheet_path"]))
-            if report.get("qa_report_path") and Path(report["qa_report_path"]).exists():
-                upload_paths.append(Path(report["qa_report_path"]))
-            for fp in upload_paths:
-                if fp.exists():
-                    subprocess.run(["bash", "scripts/drive.sh", "upload", str(fp), fp.name], env=env, check=True)
-            remote = os.environ.get("RCLONE_REMOTE", "gdrive")
-            report["final_file_id"] = lookup_rclone_file_id(remote, target_folder_id, report["filename"])
-            if report.get("qa_sheet_path") and Path(report["qa_sheet_path"]).exists():
-                report["qa_sheet_file_id"] = lookup_rclone_file_id(
-                    remote, target_folder_id, Path(report["qa_sheet_path"]).name
-                )
-
-        send_callback(
-            spec.get("callback_url") or os.environ.get("MUSE_EXP_CALLBACK_URL", ""),
-            os.environ.get("MUSE_EXP_CALLBACK_SECRET", ""),
-            build_callback_payload(report, run_url=os.environ.get("GITHUB_RUN_URL", "")),
+        report = stitch_film(
+            spec,
+            work_dir,
+            local_clips,
+            bgm_path,
+            scene_voices=scene_voices,
+            narration_path=narration_path,
+            overlay_video_path=overlay_video_path,
+            run_qa=not args.skip_qa,
         )
+
+        if not args.local_only:
+            target_folder_id = str(spec.get("target_folder_id") or os.environ.get("RESULTS_FOLDER_ID") or "").strip()
+            if target_folder_id:
+                env = dict(os.environ, RESULTS_FOLDER_ID=target_folder_id)
+                upload_paths = [
+                    Path(report["output_path"]),
+                    work_dir / f"REPORT_{report['film_id']}.json",
+                ]
+                if report.get("qa_sheet_path") and Path(report["qa_sheet_path"]).exists():
+                    upload_paths.append(Path(report["qa_sheet_path"]))
+                if report.get("qa_report_path") and Path(report["qa_report_path"]).exists():
+                    upload_paths.append(Path(report["qa_report_path"]))
+                for fp in upload_paths:
+                    if fp.exists():
+                        subprocess.run(["bash", "scripts/drive.sh", "upload", str(fp), fp.name], env=env, check=True)
+                report["final_file_id"] = lookup_drive_file_id(target_folder_id, report["filename"])
+                if report.get("qa_sheet_path") and Path(report["qa_sheet_path"]).exists():
+                    report["qa_sheet_file_id"] = lookup_drive_file_id(
+                        target_folder_id, Path(report["qa_sheet_path"]).name
+                    )
+
+            send_callback(
+                callback_url,
+                callback_secret,
+                build_callback_payload(report, run_url=run_url, status="COMPLETED", error=""),
+            )
+    except Exception as exc:
+        if not args.local_only:
+            try:
+                send_callback(
+                    callback_url,
+                    callback_secret,
+                    build_callback_payload(
+                        {"film_id": film_id, "qa_pass": False},
+                        run_url=run_url,
+                        status="FAILED",
+                        error=_safe_error_code(exc),
+                    ),
+                )
+            except Exception:
+                pass
+        raise
     print("done", flush=True)
 
 
