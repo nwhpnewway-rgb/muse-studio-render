@@ -225,6 +225,7 @@ jobs:
         run: bash scripts/drive.sh setup
 
       - name: Fetch voice reference and script
+        id: fetch
         run: |
           python3 - <<'PY'
           import json
@@ -252,11 +253,13 @@ jobs:
           PY
 
       - name: Pre-flight script and Vietnamese TTS guard
+        id: preflight
         run: |
           GUARD_FLAGS=()
           if [[ "$ENFORCE_VN_GUARD" == "true" ]]; then
             GUARD_FLAGS+=(--enforce-vn-guard)
           fi
+          rc=0
           python3 scripts/omnivoice_tts.py \
             --lang "$LANG_ID" \
             --script-file work/script.input \
@@ -265,8 +268,16 @@ jobs:
             --pause-ms "$PAUSE_MS" \
             --target-lufs "$TARGET_LUFS" \
             "${GUARD_FLAGS[@]}" \
+            --opsec-silent \
             --out-wav "out/${TASK_ID}__voice.wav" \
-            --dry-run
+            --dry-run || rc=$?
+          if [[ "$rc" -eq 1 ]]; then
+            printf 'vn_tts_guard_failed' > work/fail_reason.txt
+            exit 1
+          elif [[ "$rc" -ne 0 ]]; then
+            printf 'script_invalid' > work/fail_reason.txt
+            exit "$rc"
+          fi
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
@@ -294,6 +305,7 @@ jobs:
           key: omnivoice-hf-v1
 
       - name: Synthesize 24 kHz PCM Mono voice
+        id: synth
         timeout-minutes: 75
         run: |
           EXTRA_FLAGS=()
@@ -306,6 +318,7 @@ jobs:
           python -u scripts/omnivoice_tts.py \
             --voice-ref-wav work/ref.wav \
             "${EXTRA_FLAGS[@]}" \
+            --opsec-silent \
             --lang "$LANG_ID" \
             --script-file work/script.input \
             --speed "$SPEED" \
@@ -317,6 +330,7 @@ jobs:
             --out-meta "out/${TASK_ID}__tts_meta.json"
 
       - name: Audio QA gate (ffprobe + EBU R128)
+        id: qa
         run: |
           python3 scripts/qa.py audio "out/${TASK_ID}__voice.wav" \
             --sample-rate 24000 \
@@ -327,6 +341,7 @@ jobs:
             --out "out/${TASK_ID}__qa.json"
 
       - name: Upload voice artifacts to Drive
+        id: upload
         run: |
           python3 - <<'PY'
           import json
@@ -388,10 +403,16 @@ jobs:
         env:
           MUSE_EXP_CALLBACK_SECRET: ${{ secrets.MUSE_EXP_CALLBACK_SECRET }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_FETCH: ${{ steps.fetch.outcome }}
+          OUTCOME_PREFLIGHT: ${{ steps.preflight.outcome }}
+          OUTCOME_SYNTH: ${{ steps.synth.outcome }}
+          OUTCOME_QA: ${{ steps.qa.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.upload.outcome }}
         run: |
           python3 - <<'PY'
           import json
           import os
+          import re
           import urllib.request
           from pathlib import Path
 
@@ -422,8 +443,32 @@ jobs:
               lufs = qa.get("lufs")
               duration_sec = float((qa.get("probe") or {}).get("duration") or 0.0)
 
-          job_ok = os.environ.get("JOB_STATUS", "") == "success" and qa_pass
+          job_status = os.environ.get("JOB_STATUS", "")
+          job_ok = job_status == "success" and qa_pass
           status = "COMPLETED" if job_ok else "FAILED"
+
+          error_code = ""
+          if not job_ok:
+              reason_fp = Path("work/fail_reason.txt")
+              if reason_fp.is_file():
+                  raw_reason = reason_fp.read_text(encoding="utf-8").strip()
+                  if re.fullmatch(r"[a-z0-9_]{3,48}", raw_reason):
+                      error_code = raw_reason
+              if not error_code:
+                  if os.environ.get("OUTCOME_FETCH") == "failure":
+                      error_code = "drive_fetch_failed"
+                  elif os.environ.get("OUTCOME_PREFLIGHT") == "failure":
+                      error_code = "vn_tts_guard_failed"
+                  elif os.environ.get("OUTCOME_SYNTH") == "failure":
+                      error_code = "synthesis_failed"
+                  elif os.environ.get("OUTCOME_QA") == "failure" or (qa_fp.is_file() and not qa_pass):
+                      error_code = "qa_failed"
+                  elif os.environ.get("OUTCOME_UPLOAD") == "failure":
+                      error_code = "drive_upload_failed"
+                  elif job_status == "cancelled":
+                      error_code = "cancelled"
+                  else:
+                      error_code = "worker_failed"
 
           body = {
               "action": "gha_voice_done",
@@ -435,6 +480,7 @@ jobs:
               "timings_file_id": ids.get("timings_file_id", ""),
               "duration_sec": round(duration_sec, 3),
               "lufs": lufs,
+              "error": error_code,
               "run_url": os.environ.get("GITHUB_RUN_URL", ""),
           }
           req = urllib.request.Request(
@@ -446,7 +492,7 @@ jobs:
           try:
               with urllib.request.urlopen(req, timeout=45):
                   pass
-              print(f"callback_sent status={status}", flush=True)
+              print(f"callback_sent status={status} error={error_code or 'none'}", flush=True)
           except Exception as exc:
               print(f"callback_error code={type(exc).__name__}", flush=True)
               if job_ok:

@@ -481,6 +481,92 @@ class TestOmniVoiceHelpers(unittest.TestCase):
             )
             self.assertEqual(p_en.returncode, 0, p_en.stderr)
 
+    def test_opsec_silent_redacts_guard_errors(self) -> None:
+        script = str(SCRIPTS_DIR / "omnivoice_tts.py")
+        segs = [
+            {"id": "clean_seg", "text": "Xin chào quý vị đến với bản tin hôm nay."},
+            {
+                "id": "private_scene_id",
+                "text": "Dự án QZXW đạt 4-6 phần trăm năm 2026, tốc độ alpha/beta tăng hai phẩy năm.",
+            },
+        ]
+        guard_res = guard.check_segments(segs)
+        self.assertFalse(guard_res["pass"])
+
+        # Verbose mode preserves detailed local diagnostics
+        verbose_msg = ov.format_guard_failure(guard_res, opsec_silent=False)
+        self.assertIn("private_scene_id", verbose_msg)
+        self.assertIn("QZXW", verbose_msg)
+
+        # Redacted mode prints only counts and rule codes (zero raw script tokens or custom segment IDs)
+        redacted_msg = ov.format_guard_failure(guard_res, opsec_silent=True)
+        self.assertIn("VN_TTS_GUARD_FAIL:", redacted_msg)
+        self.assertIn("segments=2", redacted_msg)
+        self.assertIn("failing_segments=1", redacted_msg)
+        self.assertIn("codes=", redacted_msg)
+        for code in ("raw_hyphen_range", "raw_digits", "decimal_phay", "raw_slash", "uppercase_acronym"):
+            self.assertIn(code, redacted_msg)
+        for forbidden in ("QZXW", "alpha/beta", "2026", "4-6", "phẩy", "private_scene_id"):
+            self.assertNotIn(forbidden, redacted_msg)
+
+        # CLI end-to-end check with --opsec-silent
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            dirty = d / "dirty.json"
+            dirty.write_text(json.dumps(segs, ensure_ascii=False), encoding="utf-8")
+            out_wav = d / "voice.wav"
+
+            p = subprocess.run(
+                [
+                    sys.executable,
+                    script,
+                    "--lang",
+                    "vi",
+                    "--script-file",
+                    str(dirty),
+                    "--enforce-vn-guard",
+                    "--opsec-silent",
+                    "--out-wav",
+                    str(out_wav),
+                    "--dry-run",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(p.returncode, 1)
+            self.assertEqual(p.stdout, "")
+            self.assertIn("VN_TTS_GUARD_FAIL:", p.stderr)
+            self.assertIn("codes=", p.stderr)
+            self.assertIn("uppercase_acronym", p.stderr)
+            combined = p.stdout + p.stderr
+            for forbidden in ("QZXW", "alpha/beta", "2026", "4-6", "phẩy", "private_scene_id"):
+                self.assertNotIn(forbidden, combined)
+
+            # Malformed JSON under --opsec-silent emits only generic error code
+            broken = d / "broken.json"
+            broken.write_text('{"secret_key": "QZXW"', encoding="utf-8")
+            p_bad = subprocess.run(
+                [
+                    sys.executable,
+                    script,
+                    "--lang",
+                    "vi",
+                    "--script-file",
+                    str(broken),
+                    "--opsec-silent",
+                    "--out-wav",
+                    str(out_wav),
+                    "--dry-run",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(p_bad.returncode, 2)
+            self.assertIn("ERROR: invalid_script_input", p_bad.stderr)
+            self.assertNotIn("QZXW", p_bad.stderr)
+
     def test_zero_gtts_dependency(self) -> None:
         src = (SCRIPTS_DIR / "omnivoice_tts.py").read_text(encoding="utf-8").lower()
         self.assertNotIn("import gtts", src)

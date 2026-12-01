@@ -443,6 +443,7 @@ def synthesize_segments(
     lra: float,
     out_wav: Path,
     chunks_dir: Optional[Path] = None,
+    opsec_silent: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Synthesize all segments with k2-fsa/OmniVoice, write normalized WAV, return (timings, meta)."""
     import numpy as np
@@ -524,12 +525,19 @@ def synthesize_segments(
             clipped = (seg_wav / pk * 0.95) if pk > 0.95 else seg_wav
             sf.write(str(chunks_dir / f"{idx:02d}_{safe_id}.wav"), clipped, SAMPLE_RATE, subtype="PCM_16")
 
-        # OPSEC-silent progress line (never prints narration text).
-        print(
-            f"[{idx}/{len(segments)}] id={seg_id} chars={len(seg['text'])} "
-            f"subchunks={len(subchunks)} audio_s={n_samples / SAMPLE_RATE:.2f} gen_s={dt:.1f}",
-            flush=True,
-        )
+        # OPSEC-silent progress line (never prints narration text; omits custom seg_id when opsec_silent=True).
+        if opsec_silent:
+            print(
+                f"[{idx}/{len(segments)}] chars={len(seg['text'])} "
+                f"subchunks={len(subchunks)} audio_s={n_samples / SAMPLE_RATE:.2f} gen_s={dt:.1f}",
+                flush=True,
+            )
+        else:
+            print(
+                f"[{idx}/{len(segments)}] id={seg_id} chars={len(seg['text'])} "
+                f"subchunks={len(subchunks)} audio_s={n_samples / SAMPLE_RATE:.2f} gen_s={dt:.1f}",
+                flush=True,
+            )
 
     t_gen = time.time() - t2
 
@@ -595,6 +603,44 @@ def synthesize_segments(
     return timings, meta
 
 
+# ---------- Guard Error Redaction (OPSEC) ----------
+
+_GUARD_SEG_PREFIX_RE = re.compile(r"^\[([^\]]+)\]\s*")
+_GUARD_CODE_RE = re.compile(r"^([a-z][a-z0-9_]*)\s*:")
+
+
+def extract_guard_error_codes(errors: List[str]) -> List[str]:
+    """Extract deduplicated rule codes from vn_tts_guard error strings without leaking script tokens."""
+    codes: List[str] = []
+    for err in errors:
+        body = _GUARD_SEG_PREFIX_RE.sub("", str(err or "").strip())
+        m = _GUARD_CODE_RE.match(body)
+        code = m.group(1) if m else "vn_tts_violation"
+        if code not in codes:
+            codes.append(code)
+    return codes
+
+
+def format_guard_failure(guard_res: Dict[str, Any], opsec_silent: bool = False) -> str:
+    """Format VN TTS guard failures either verbosely (local CLI) or redacted (public CI)."""
+    errors = list(guard_res.get("errors") or [])
+    if not opsec_silent:
+        return "\n".join(f"VN_TTS_GUARD_FAIL: {err}" for err in errors)
+
+    failing_segs = set()
+    for err in errors:
+        m = _GUARD_SEG_PREFIX_RE.match(str(err or "").strip())
+        if m:
+            failing_segs.add(m.group(1))
+    seg_count = int(guard_res.get("segment_count") or 0)
+    codes = extract_guard_error_codes(errors)
+    codes_str = ",".join(codes) if codes else "vn_tts_violation"
+    return (
+        f"VN_TTS_GUARD_FAIL: segments={seg_count} failing_segments={len(failing_segs)} "
+        f"errors={len(errors)} codes={codes_str}"
+    )
+
+
 # ---------- CLI Entrypoint ----------
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -637,6 +683,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Auto-normalize Vietnamese segments before guard check when --lang=vi",
     )
+    ap.add_argument(
+        "--opsec-silent",
+        "--redact-guard-errors",
+        dest="opsec_silent",
+        action="store_true",
+        help="Redact raw script tokens and segment IDs from stdout/stderr (for public CI logs)",
+    )
     ap.add_argument("--out-wav", required=True, help="Output path for 24 kHz 16-bit PCM Mono WAV")
     ap.add_argument("--out-timings", default="", help="Output path for per-segment timings JSON")
     ap.add_argument("--out-meta", default="", help="Optional output path for synthesis metadata JSON")
@@ -659,11 +712,17 @@ def main(argv: Optional[List[str]] = None) -> None:
         print(f"ERROR: script file not found: {script_path}", file=sys.stderr)
         sys.exit(2)
 
-    segments = load_script_segments(
-        script_path,
-        max_chars=args.max_chars,
-        one_per_line=args.one_per_line,
-    )
+    try:
+        segments = load_script_segments(
+            script_path,
+            max_chars=args.max_chars,
+            one_per_line=args.one_per_line,
+        )
+    except ValueError:
+        if args.opsec_silent:
+            print("ERROR: invalid_script_input", file=sys.stderr)
+            sys.exit(2)
+        raise
 
     if args.lang == "vi" and args.auto_normalize_vn:
         segments = [{**seg, "text": normalize_vn_tts(seg["text"])} for seg in segments]
@@ -671,8 +730,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     if args.enforce_vn_guard and args.lang == "vi":
         guard_res = check_segments(segments)
         if not guard_res["pass"]:
-            for err in guard_res["errors"]:
-                print(f"VN_TTS_GUARD_FAIL: {err}", file=sys.stderr)
+            print(format_guard_failure(guard_res, opsec_silent=args.opsec_silent), file=sys.stderr)
             sys.exit(1)
 
     if args.dry_run:
@@ -723,6 +781,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         lra=args.lra,
         out_wav=out_wav,
         chunks_dir=chunks_dir,
+        opsec_silent=args.opsec_silent,
     )
 
     if args.out_timings:
