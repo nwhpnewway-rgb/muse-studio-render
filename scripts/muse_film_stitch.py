@@ -208,35 +208,39 @@ def build_master_audio_filter(
     if has_narration:
         if effective_mode == "mix_ambient" and has_scene_audio:
             parts.append(
-                f"[{nar_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},"
-                f"loudnorm=I=-14:TP=-1.5:LRA=9,asplit=2[nar_mix][nar_sc]"
+                f"[{nar_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,"
+                f"asplit=2[nar_mix][nar_sc]"
             )
             parts.append(
-                f"[0:a]aresample=48000,aformat=channel_layouts=stereo,"
-                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},volume={amb_vol:.3f}[amb_pre]"
+                f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,volume={amb_vol:.3f}[amb_pre]"
             )
             parts.append(
                 "[amb_pre][nar_sc]sidechaincompress=threshold=0.02:ratio=3:attack=25:release=300[amb_duck]"
             )
-            parts.append("[nar_mix][amb_duck]amix=inputs=2:duration=first:normalize=0[prim_a]")
+            parts.append("[nar_mix][amb_duck]amix=inputs=2:duration=first:normalize=0,asetpts=PTS-STARTPTS[prim_a]")
         else:
             parts.append(
-                f"[{nar_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}[prim_a]"
+                f"[{nar_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},asetpts=PTS-STARTPTS[prim_a]"
             )
     else:
         parts.append(
-            f"[0:a]aresample=48000,aformat=channel_layouts=stereo,"
-            f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}[prim_a]"
+            f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},asetpts=PTS-STARTPTS[prim_a]"
         )
 
     has_primary_signal = has_narration or has_scene_audio
     if has_bgm and has_primary_signal:
-        parts.append("[prim_a]loudnorm=I=-14:TP=-1.5:LRA=9,asplit=2[v_mix][v_sc]")
         parts.append(
-            f"[{bgm_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
-            f"atrim=0:{dur:.3f},afade=t=in:st=0:d=1.0,"
+            "[prim_a]loudnorm=I=-14:TP=-1.5:LRA=9,"
+            "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS,"
+            "asplit=2[v_mix][v_sc]"
+        )
+        parts.append(
+            f"[{bgm_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1.0,"
             f"afade=t=out:st={fade_out_st:.3f}:d=1.5,volume={bgm_vol:.3f}[bgm_pre]"
         )
         parts.append(
@@ -471,11 +475,13 @@ def stitch_film(
                 has_real_scene_audio = True
                 if narration_mode == "mix_ambient" and info["has_audio"]:
                     af_scene = (
-                        f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
-                        f"apad=whole_dur={target_dur:.3f},atrim=0:{target_dur:.3f},"
-                        f"loudnorm=I=-14:TP=-1.5:LRA=9,asplit=2[sv_mix][sv_sc];"
-                        f"[0:a]aresample=48000,aformat=channel_layouts=stereo,"
-                        f"apad=whole_dur={target_dur:.3f},atrim=0:{target_dur:.3f},volume={ambient_vol:.3f}[sa_pre];"
+                        f"[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                        f"apad=whole_dur={target_dur:.3f},atrim=0:{target_dur:.3f},asetpts=PTS-STARTPTS,"
+                        f"loudnorm=I=-14:TP=-1.5:LRA=9,"
+                        f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS,"
+                        f"asplit=2[sv_mix][sv_sc];"
+                        f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                        f"apad=whole_dur={target_dur:.3f},atrim=0:{target_dur:.3f},asetpts=PTS-STARTPTS,volume={ambient_vol:.3f}[sa_pre];"
                         f"[sa_pre][sv_sc]sidechaincompress=threshold=0.02:ratio=3:attack=25:release=300[sa_duck];"
                         f"[sv_mix][sa_duck]amix=inputs=2:duration=first:normalize=0[sa_out]"
                     )

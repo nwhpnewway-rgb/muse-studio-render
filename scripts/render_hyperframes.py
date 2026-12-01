@@ -592,7 +592,9 @@ def build_audio_mix_filter(
         return (
             f"[0:a]aresample=48000,aformat=channel_layouts=stereo,"
             f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},"
-            f"loudnorm=I=-14:TP=-1.5:LRA=9,asplit=2[v_mix][v_sc];"
+            f"loudnorm=I=-14:TP=-1.5:LRA=9,"
+            f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS,"
+            f"asplit=2[v_mix][v_sc];"
             f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
             f"atrim=0:{dur:.3f},afade=t=in:st=0:d=1.0,"
             f"afade=t=out:st={fade_out_st:.3f}:d=1.5,volume={vol:.3f}[bgm_pre];"
