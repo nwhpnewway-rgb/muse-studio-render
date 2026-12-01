@@ -246,6 +246,7 @@ def compute_segment_timings(
             {
                 "index": idx,
                 "id": str(seg["id"]),
+                "text": seg["text"],
                 "char_count": len(seg["text"]),
                 "word_count": len(re.findall(r"[^\W_]+", seg["text"], flags=re.UNICODE)),
                 "start_sample": start_sample,

@@ -311,6 +311,7 @@ class TestOmniVoiceHelpers(unittest.TestCase):
 
         s1, s2, s3 = timings["segments"]
         # s1: [0, 24000), pause 250ms = 6000 samples -> next starts at 30000
+        self.assertEqual(s1["text"], "Xin chào quý vị.")
         self.assertEqual(s1["start_sample"], 0)
         self.assertEqual(s1["end_sample"], 24000)
         self.assertEqual(s1["pause_samples"], 6000)
@@ -318,6 +319,7 @@ class TestOmniVoiceHelpers(unittest.TestCase):
         self.assertAlmostEqual(s1["end_sec"], 1.0, places=4)
 
         # s2: [30000, 90000), custom pause 500ms = 12000 samples -> next starts at 102000
+        self.assertEqual(s2["text"], "Đây là phần chính.")
         self.assertEqual(s2["start_sample"], 30000)
         self.assertEqual(s2["end_sample"], 90000)
         self.assertEqual(s2["pause_samples"], 12000)
@@ -326,6 +328,7 @@ class TestOmniVoiceHelpers(unittest.TestCase):
         self.assertAlmostEqual(s2["duration_sec"], 2.5, places=4)
 
         # s3: [102000, 138000), last segment default pause 0
+        self.assertEqual(s3["text"], "Cảm ơn đã theo dõi.")
         self.assertEqual(s3["start_sample"], 102000)
         self.assertEqual(s3["end_sample"], 138000)
         self.assertEqual(s3["pause_samples"], 0)
@@ -431,6 +434,14 @@ class TestOmniVoiceHelpers(unittest.TestCase):
             self.assertTrue(timings["dry_run"])
             self.assertEqual(timings["segment_count"], 2)
             self.assertEqual([s["id"] for s in timings["segments"]], ["intro", "detail"])
+            self.assertEqual(
+                [s["text"] for s in timings["segments"]],
+                [
+                    "Xin chào quý vị đến với bản tin tổng hợp.",
+                    "Mức tăng đạt hai phảy năm phần trăm trong quý một.",
+                ],
+            )
+            self.assertNotIn("Xin chào quý vị", p_ok.stdout + p_ok.stderr)
             self.assertGreater(timings["total_duration_sec"], 0.5)
 
             # Dirty Vietnamese narration fails fast under --enforce-vn-guard
