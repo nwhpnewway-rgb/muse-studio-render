@@ -253,13 +253,10 @@ def stitch_film(spec: dict, work_dir: Path, local_clips: list[Path], bgm_path: P
 
 def lookup_rclone_file_id(remote: str, folder_id: str, filename: str) -> str:
     try:
-        p = run(["rclone", "lsjson", f"{remote}:", "--drive-root-folder-id", folder_id], capture=True)
-        for it in json.loads(p.stdout or "[]"):
-            if it.get("Name") == filename and it.get("ID"):
-                return str(it["ID"])
+        p = run(["bash", "scripts/drive.sh", "lookup", folder_id, filename], capture=True)
+        return (p.stdout or "").strip()
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 def send_callback(callback_url: str, callback_secret: str, payload: dict) -> None:

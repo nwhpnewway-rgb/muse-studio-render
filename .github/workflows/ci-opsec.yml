@@ -1,0 +1,51 @@
+name: ci-opsec
+
+on:
+  pull_request:
+    branches: [main, "feat/*"]
+  push:
+    branches: [main]
+
+jobs:
+  lint-and-opsec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg and PyYAML for CI checks
+        run: |
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq ffmpeg python3-yaml >/dev/null
+
+      - name: Python syntax check
+        run: python3 -W error -m py_compile scripts/*.py
+
+      - name: Bash syntax check
+        run: |
+          for f in scripts/*.sh; do
+            bash -n "$f"
+          done
+
+      - name: Workflow YAML check
+        run: |
+          python3 -c '
+          import glob, yaml
+          for f in sorted(glob.glob(".github/workflows/*.yml")):
+              yaml.safe_load(open(f, encoding="utf-8"))
+          print("yaml_ok")
+          '
+
+      - name: OPSEC leak scan
+        run: python3 scripts/opsec_scan.py
+
+      - name: QA module self-test
+        run: python3 scripts/qa.py --self-test
+
+      - name: Unit tests (scripts/test_*.py)
+        run: |
+          if compgen -G "scripts/test_*.py" >/dev/null; then
+            python3 -m unittest discover -s scripts -p "test_*.py" -v
+          else
+            echo "no_unit_tests_yet"
+          fi
