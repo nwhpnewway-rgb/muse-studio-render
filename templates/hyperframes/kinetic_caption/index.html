@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <title>Kinetic Caption Composition</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700;800&family=Inter:wght@500;600;700;800&family=Noto+Sans:wght@500;600;700&display=swap"
+    />
+    <style>
+      :root {
+        --canvas-w: 1080px;
+        --canvas-h: 1920px;
+        --accent: #f59e0b;
+        --accent-ink: #090d16;
+        --ink: #ffffff;
+        --ink-upcoming: rgba(248, 250, 252, 0.72);
+        --panel-bg: rgba(9, 13, 22, 0.82);
+        --panel-border: rgba(248, 250, 252, 0.16);
+        --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans", sans-serif;
+        --font-body: "Inter", "Noto Sans", sans-serif;
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: var(--canvas-w);
+        height: var(--canvas-h);
+        overflow: hidden;
+        background: #080c14;
+        color: var(--ink);
+        font-family: var(--font-body);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: geometricPrecision;
+      }
+
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      #bg-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        background: linear-gradient(160deg, #0d1526 0%, #090d17 55%, #111827 100%);
+      }
+
+      #bg-media {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        z-index: 2;
+      }
+
+      #scrim-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        background: linear-gradient(
+          180deg,
+          rgba(7, 10, 18, 0.58) 0%,
+          rgba(7, 10, 18, 0.12) 34%,
+          rgba(7, 10, 18, 0.32) 60%,
+          rgba(7, 10, 18, 0.88) 100%
+        );
+      }
+
+      #header-bar {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        top: 172px;
+        z-index: 5;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 14px;
+      }
+
+      #kicker-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 10px 24px;
+        border-radius: 999px;
+        background: var(--panel-bg);
+        border: 1px solid var(--panel-border);
+        font-family: var(--font-display);
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--accent);
+        line-height: 1.25;
+      }
+
+      #header-title {
+        font-family: var(--font-display);
+        font-size: 52px;
+        font-weight: 800;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+        max-width: 860px;
+      }
+
+      #caption-stage {
+        position: absolute;
+        left: 88px;
+        right: 88px;
+        bottom: 690px;
+        z-index: 6;
+        display: flex;
+        justify-content: center;
+        overflow: visible;
+      }
+
+      #caption-box {
+        width: 100%;
+        max-width: 904px;
+        padding: 28px 34px;
+        border-radius: 20px;
+        background: var(--panel-bg);
+        border: 1px solid var(--panel-border);
+        text-align: center;
+        overflow: visible;
+      }
+
+      #caption-words {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        align-items: baseline;
+        gap: 12px 14px;
+        overflow: visible;
+      }
+
+      .caption-word {
+        display: inline-block;
+        padding: 6px 14px;
+        border-radius: 12px;
+        font-family: var(--font-display);
+        font-size: 54px;
+        font-weight: 800;
+        line-height: 1.28;
+        letter-spacing: -0.015em;
+        color: var(--ink-upcoming);
+        background: transparent;
+      }
+
+      .caption-word.is-spoken {
+        color: var(--ink);
+      }
+
+      .caption-word.is-active {
+        color: var(--accent-ink);
+        background: var(--accent);
+      }
+
+      #footer-progress {
+        position: absolute;
+        left: 112px;
+        right: 112px;
+        bottom: 640px;
+        height: 6px;
+        border-radius: 999px;
+        background: rgba(248, 250, 252, 0.16);
+        z-index: 7;
+        overflow: hidden;
+      }
+
+      #footer-progress-fill {
+        width: 100%;
+        height: 100%;
+        background: var(--accent);
+        transform-origin: left center;
+      }
+
+      #root[data-aspect="landscape"] #header-bar {
+        left: 144px;
+        right: 144px;
+        top: 84px;
+      }
+
+      #root[data-aspect="landscape"] #header-title {
+        font-size: 46px;
+        max-width: 1240px;
+      }
+
+      #root[data-aspect="landscape"] #caption-stage {
+        left: 160px;
+        right: 160px;
+        bottom: 132px;
+      }
+
+      #root[data-aspect="landscape"] #caption-box {
+        max-width: 1440px;
+        padding: 24px 36px;
+      }
+
+      #root[data-aspect="landscape"] .caption-word {
+        font-size: 48px;
+        padding: 4px 12px;
+      }
+
+      #root[data-aspect="landscape"] #footer-progress {
+        left: 200px;
+        right: 200px;
+        bottom: 92px;
+      }
+
+      #root[data-aspect="square"] #header-bar {
+        top: 88px;
+      }
+
+      #root[data-aspect="square"] #caption-stage {
+        bottom: 156px;
+      }
+
+      #root[data-aspect="square"] .caption-word {
+        font-size: 44px;
+      }
+
+      #root[data-aspect="square"] #footer-progress {
+        bottom: 112px;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="10"
+      data-width="1080"
+      data-height="1920"
+      data-fps="30"
+      data-aspect="portrait"
+    >
+      <div id="bg-backdrop" data-layout-ignore></div>
+      <!--__HF_BG_MEDIA__-->
+      <div id="scrim-layer" data-layout-ignore></div>
+
+      <header id="header-bar">
+        <span id="kicker-pill">VOICE STORY</span>
+        <h1 id="header-title">Kinetic Caption Showcase</h1>
+      </header>
+
+      <section id="caption-stage" data-layout-allow-caption-zone aria-label="Kinetic captions">
+        <div id="caption-box">
+          <div id="caption-words"></div>
+        </div>
+      </section>
+
+      <div id="footer-progress" data-layout-ignore>
+        <div id="footer-progress-fill"></div>
+      </div>
+    </div>
+
+    <script id="hf-data">
+      /*__HF_DATA_START__*/
+      window.__HF_SPEC__ = {
+        kicker: "VOICE STORY",
+        title: "Kinetic Caption Showcase",
+        accent_color: "#f59e0b",
+        accent_ink: "#090d16",
+        duration: 10
+      };
+      window.__HF_TIMINGS__ = {
+        cues: [
+          {
+            start: 0.2, speech_end: 4.4, end: 4.8,
+            text: "Clear synchronized captions built for voice storytelling",
+            words: [
+              { text: "Clear", start: 0.2, end: 0.9 }, { text: "synchronized", start: 0.9, end: 1.8 },
+              { text: "captions", start: 1.8, end: 2.5 }, { text: "built", start: 2.5, end: 3.1 },
+              { text: "for", start: 3.1, end: 3.5 }, { text: "voice", start: 3.5, end: 4.0 },
+              { text: "storytelling", start: 4.0, end: 4.4 }
+            ]
+          },
+          {
+            start: 4.8, speech_end: 9.2, end: 9.7,
+            text: "Deterministic thirty frames per second broadcast clarity",
+            words: [
+              { text: "Deterministic", start: 4.8, end: 5.7 }, { text: "thirty", start: 5.7, end: 6.4 },
+              { text: "frames", start: 6.4, end: 7.0 }, { text: "per", start: 7.0, end: 7.4 },
+              { text: "second", start: 7.4, end: 8.1 }, { text: "broadcast", start: 8.1, end: 8.7 },
+              { text: "clarity", start: 8.7, end: 9.2 }
+            ]
+          }
+        ]
+      };
+      /*__HF_DATA_END__*/
+    </script>
+
+    <script>
+      (function () {
+        const root = document.getElementById("root");
+        const spec = window.__HF_SPEC__ || {};
+        const timings = window.__HF_TIMINGS__ || {};
+        const totalDuration = Math.max(1, Number(root.getAttribute("data-duration")) || Number(spec.duration) || 10);
+        const elBackdrop = document.getElementById("bg-backdrop");
+        const elHeader = document.getElementById("header-bar");
+        const elKicker = document.getElementById("kicker-pill");
+        const elTitle = document.getElementById("header-title");
+        const elCaptionBox = document.getElementById("caption-box");
+        const elCaptionWords = document.getElementById("caption-words");
+        const elProgressFill = document.getElementById("footer-progress-fill");
+
+        if (spec.accent_color) document.documentElement.style.setProperty("--accent", String(spec.accent_color));
+        if (spec.accent_ink) document.documentElement.style.setProperty("--accent-ink", String(spec.accent_ink));
+
+        const kickerText = String(spec.kicker || "").trim();
+        const titleText = String(spec.title || "").trim();
+        elKicker.textContent = kickerText;
+        elKicker.style.display = kickerText ? "inline-flex" : "none";
+        elTitle.textContent = titleText;
+        elTitle.style.display = titleText ? "block" : "none";
+        if (!kickerText && !titleText) elHeader.style.display = "none";
+
+        function distributeWords(text, start, speechEnd) {
+          const tokens = String(text || "").trim().split(/\s+/).filter(Boolean);
+          if (!tokens.length) return [];
+          const span = Math.max(0.15, speechEnd - start);
+          const weights = tokens.map(function (w) { return Math.max(2, w.length); });
+          const totalW = weights.reduce(function (a, b) { return a + b; }, 0);
+          let cursor = start;
+          return tokens.map(function (tok, idx) {
+            const st = cursor;
+            const en = idx === tokens.length - 1 ? speechEnd : cursor + (weights[idx] / totalW) * span;
+            cursor = en;
+            return { text: tok, start: st, end: en };
+          });
+        }
+
+        function normalizeCues(raw) {
+          const list = Array.isArray(raw && raw.cues) ? raw.cues
+            : Array.isArray(raw && raw.segments) ? raw.segments
+            : Array.isArray(raw) ? raw : [];
+          return list.map(function (item) {
+            const st = Math.max(0, Number(item.start) || 0);
+            const en = Math.max(st + 0.2, Number(item.end) || totalDuration);
+            const sp = Math.max(st + 0.15, Math.min(en, Number(item.speech_end || item.speechEnd) || en));
+            const words = Array.isArray(item.words) && item.words.length
+              ? item.words.map(function (w) {
+                  return { text: String(w.text || w.word || "").trim(), start: Number(w.start) || st, end: Number(w.end) || sp };
+                }).filter(function (w) { return Boolean(w.text); })
+              : distributeWords(item.text || "", st, sp);
+            return { start: st, speech_end: sp, end: en, text: String(item.text || ""), words: words };
+          }).filter(function (c) { return c.words.length > 0; });
+        }
+
+        const cues = normalizeCues(timings);
+        let renderedCueIdx = -1;
+        let wordEls = [];
+        const clamp01 = function (x) { return x <= 0 ? 0 : x >= 1 ? 1 : x; };
+        const easeOutCubic = function (x) { const u = 1 - clamp01(x); return 1 - u * u * u; };
+
+        function mountCue(idx) {
+          if (idx === renderedCueIdx) return;
+          renderedCueIdx = idx;
+          elCaptionWords.textContent = "";
+          wordEls = [];
+          if (idx < 0 || idx >= cues.length) return;
+          cues[idx].words.forEach(function (w) {
+            const span = document.createElement("span");
+            span.className = "caption-word";
+            span.textContent = w.text;
+            elCaptionWords.appendChild(span);
+            wordEls.push(span);
+          });
+        }
+
+        function renderAt(rawTime) {
+          const t = Math.max(0, Math.min(totalDuration, Number(rawTime) || 0));
+          const progress = totalDuration > 0 ? clamp01(t / totalDuration) : 0;
+          elBackdrop.style.background =
+            "linear-gradient(" + (152 + progress * 16).toFixed(2) + "deg, #0d1526 0%, #090d17 55%, #131c2e 100%)";
+
+          const headerIn = easeOutCubic((t - 0.1) / 0.45);
+          const headerOut = 1 - easeOutCubic((t - Math.max(1.0, totalDuration - 0.45)) / 0.35);
+          elHeader.style.opacity = clamp01(Math.min(headerIn, headerOut)).toFixed(4);
+          elHeader.style.transform = "translate3d(0, " + ((1 - headerIn) * 18).toFixed(2) + "px, 0)";
+
+          let cueIdx = -1;
+          for (let i = 0; i < cues.length; i++) {
+            if (t >= cues[i].start && t < cues[i].end) { cueIdx = i; break; }
+          }
+          mountCue(cueIdx);
+
+          if (cueIdx < 0) {
+            elCaptionBox.style.opacity = "0";
+            elCaptionBox.style.transform = "translate3d(0, 12px, 0)";
+          } else {
+            const cue = cues[cueIdx];
+            const enter = easeOutCubic((t - cue.start) / 0.16);
+            const leave = 1 - easeOutCubic((t - Math.max(cue.start + 0.15, cue.end - 0.12)) / 0.12);
+            elCaptionBox.style.opacity = clamp01(Math.min(enter, leave)).toFixed(4);
+            elCaptionBox.style.transform = "translate3d(0, " + ((1 - enter) * 10).toFixed(2) + "px, 0)";
+
+            let activeIdx = 0;
+            for (let i = 0; i < cue.words.length; i++) {
+              if (t >= cue.words[i].start) activeIdx = i;
+            }
+            for (let i = 0; i < wordEls.length; i++) {
+              wordEls[i].className = i === activeIdx ? "caption-word is-active"
+                : i < activeIdx ? "caption-word is-spoken" : "caption-word";
+            }
+          }
+          elProgressFill.style.transform = "scaleX(" + progress.toFixed(4) + ")";
+        }
+
+        let currentTime = 0, isPaused = true, rate = 1;
+        const tl = {
+          play: function () { isPaused = false; return tl; },
+          pause: function () { isPaused = true; return tl; },
+          paused: function (v) { if (arguments.length) { isPaused = Boolean(v); return tl; } return isPaused; },
+          seek: function (t) {
+            if (typeof t === "number" && Number.isFinite(t)) {
+              currentTime = Math.max(0, Math.min(totalDuration, t));
+              renderAt(currentTime);
+            }
+            return tl;
+          },
+          time: function (t) { return arguments.length ? tl.seek(t) : currentTime; },
+          progress: function (p) { return arguments.length && typeof p === "number" ? tl.seek(p * totalDuration) : (totalDuration > 0 ? currentTime / totalDuration : 0); },
+          duration: function () { return totalDuration; },
+          totalDuration: function () { return totalDuration; },
+          timeScale: function (r) { if (arguments.length && typeof r === "number") { rate = r; return tl; } return rate; },
+          add: function () { return tl; },
+          set: function () { return tl; },
+          getChildren: function () { return []; }
+        };
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines["main"] = tl;
+        window.addEventListener("hf-seek", function (e) {
+          if (e && e.detail && typeof e.detail.time === "number") tl.seek(e.detail.time);
+        });
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>

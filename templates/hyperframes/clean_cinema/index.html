@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <title>Clean Cinema Composition</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=Noto+Sans:wght@400;500;600;700&display=swap"
+    />
+    <style>
+      :root {
+        --canvas-w: 1080px;
+        --canvas-h: 1920px;
+        --accent: #e2b866;
+        --ink: #f8fafc;
+        --ink-muted: rgba(241, 245, 249, 0.78);
+        --surface: rgba(9, 13, 22, 0.76);
+        --border: rgba(248, 250, 252, 0.16);
+        --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans", sans-serif;
+        --font-body: "Inter", "Noto Sans", sans-serif;
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: var(--canvas-w);
+        height: var(--canvas-h);
+        overflow: hidden;
+        background: #070a12;
+        color: var(--ink);
+        font-family: var(--font-body);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: geometricPrecision;
+      }
+
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      #bg-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        background: linear-gradient(155deg, #0b1222 0%, #090d17 48%, #121826 100%);
+      }
+
+      #bg-media {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        z-index: 2;
+      }
+
+      #scrim-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        background: linear-gradient(
+          180deg,
+          rgba(7, 10, 18, 0.56) 0%,
+          rgba(7, 10, 18, 0.14) 36%,
+          rgba(7, 10, 18, 0.28) 62%,
+          rgba(7, 10, 18, 0.86) 100%
+        );
+      }
+
+      .frame-rule {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        height: 1px;
+        background: var(--border);
+        z-index: 4;
+      }
+
+      #rule-top {
+        top: 156px;
+      }
+
+      #rule-bottom {
+        bottom: 244px;
+      }
+
+      #title-block {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        top: 224px;
+        z-index: 5;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      #kicker-row {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+      }
+
+      #kicker-bar {
+        width: 44px;
+        height: 3px;
+        background: var(--accent);
+        border-radius: 2px;
+      }
+
+      #kicker {
+        font-family: var(--font-display);
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: var(--accent);
+        line-height: 1.3;
+      }
+
+      #headline {
+        font-family: var(--font-display);
+        font-size: 72px;
+        font-weight: 800;
+        line-height: 1.14;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+        max-width: 880px;
+      }
+
+      #subtitle {
+        font-family: var(--font-body);
+        font-size: 32px;
+        font-weight: 500;
+        line-height: 1.45;
+        color: var(--ink-muted);
+        max-width: 820px;
+      }
+
+      #lower-third {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        bottom: 288px;
+        z-index: 6;
+        padding: 28px 34px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 5px solid var(--accent);
+        border-radius: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      #lt-title {
+        font-family: var(--font-display);
+        font-size: 36px;
+        font-weight: 700;
+        line-height: 1.28;
+        color: var(--ink);
+      }
+
+      #lt-subtitle {
+        font-family: var(--font-body);
+        font-size: 26px;
+        font-weight: 400;
+        line-height: 1.4;
+        color: var(--ink-muted);
+      }
+
+      #progress-track {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        bottom: 242px;
+        height: 4px;
+        background: rgba(248, 250, 252, 0.14);
+        border-radius: 999px;
+        z-index: 7;
+        overflow: hidden;
+      }
+
+      #progress-fill {
+        width: 100%;
+        height: 100%;
+        background: var(--accent);
+        transform-origin: left center;
+      }
+
+      #root[data-aspect="landscape"] .frame-rule,
+      #root[data-aspect="landscape"] #title-block,
+      #root[data-aspect="landscape"] #lower-third,
+      #root[data-aspect="landscape"] #progress-track {
+        left: 144px;
+        right: 144px;
+      }
+
+      #root[data-aspect="landscape"] #rule-top {
+        top: 84px;
+      }
+
+      #root[data-aspect="landscape"] #title-block {
+        top: 132px;
+        gap: 14px;
+      }
+
+      #root[data-aspect="landscape"] #headline {
+        font-size: 64px;
+        max-width: 1280px;
+      }
+
+      #root[data-aspect="landscape"] #subtitle {
+        font-size: 28px;
+        max-width: 1120px;
+      }
+
+      #root[data-aspect="landscape"] #lower-third {
+        bottom: 118px;
+        right: auto;
+        min-width: 560px;
+        max-width: 1080px;
+        padding: 22px 30px;
+      }
+
+      #root[data-aspect="landscape"] #rule-bottom {
+        bottom: 84px;
+      }
+
+      #root[data-aspect="landscape"] #progress-track {
+        bottom: 82px;
+      }
+
+      #root[data-aspect="square"] #rule-top {
+        top: 84px;
+      }
+
+      #root[data-aspect="square"] #title-block {
+        top: 132px;
+      }
+
+      #root[data-aspect="square"] #headline {
+        font-size: 58px;
+      }
+
+      #root[data-aspect="square"] #lower-third {
+        bottom: 128px;
+      }
+
+      #root[data-aspect="square"] #rule-bottom {
+        bottom: 92px;
+      }
+
+      #root[data-aspect="square"] #progress-track {
+        bottom: 90px;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="10"
+      data-width="1080"
+      data-height="1920"
+      data-fps="30"
+      data-aspect="portrait"
+    >
+      <div id="bg-backdrop" data-layout-ignore></div>
+      <!--__HF_BG_MEDIA__-->
+      <div id="scrim-layer" data-layout-ignore></div>
+      <div id="rule-top" class="frame-rule" data-layout-ignore></div>
+
+      <header id="title-block">
+        <div id="kicker-row">
+          <span id="kicker-bar" data-layout-ignore></span>
+          <span id="kicker">CHAPTER 01</span>
+        </div>
+        <h1 id="headline">Cinematic Story Title</h1>
+        <p id="subtitle">Minimal editorial typography crafted for visual storytelling</p>
+      </header>
+
+      <section id="lower-third" aria-label="Lower third">
+        <div id="lt-title">Studio Production</div>
+        <div id="lt-subtitle">Original Feature Presentation</div>
+      </section>
+
+      <div id="rule-bottom" class="frame-rule" data-layout-ignore></div>
+      <div id="progress-track" data-layout-ignore>
+        <div id="progress-fill"></div>
+      </div>
+    </div>
+
+    <script id="hf-data">
+      /*__HF_DATA_START__*/
+      window.__HF_SPEC__ = {
+        kicker: "CHAPTER 01",
+        title: "Cinematic Story Title",
+        subtitle: "Minimal editorial typography crafted for visual storytelling",
+        lower_third_title: "Studio Production",
+        lower_third_subtitle: "Original Feature Presentation",
+        accent_color: "#e2b866",
+        duration: 10,
+        cues: []
+      };
+      window.__HF_TIMINGS__ = { cues: [] };
+      /*__HF_DATA_END__*/
+    </script>
+
+    <script>
+      (function () {
+        const root = document.getElementById("root");
+        const spec = window.__HF_SPEC__ || {};
+        const timings = window.__HF_TIMINGS__ || {};
+        const totalDuration = Math.max(
+          1,
+          Number(root.getAttribute("data-duration")) || Number(spec.duration) || 10
+        );
+
+        const elKicker = document.getElementById("kicker");
+        const elKickerRow = document.getElementById("kicker-row");
+        const elHeadline = document.getElementById("headline");
+        const elSubtitle = document.getElementById("subtitle");
+        const elTitleBlock = document.getElementById("title-block");
+        const elLowerThird = document.getElementById("lower-third");
+        const elLtTitle = document.getElementById("lt-title");
+        const elLtSubtitle = document.getElementById("lt-subtitle");
+        const elProgressFill = document.getElementById("progress-fill");
+        const elBackdrop = document.getElementById("bg-backdrop");
+
+        if (spec.accent_color) {
+          document.documentElement.style.setProperty("--accent", String(spec.accent_color));
+        }
+
+        const kickerText = String(spec.kicker || "").trim();
+        const titleText = String(spec.title || "").trim();
+        const subtitleText = String(spec.subtitle || "").trim();
+        const defaultLtTitle = String(spec.lower_third_title || "").trim();
+        const defaultLtSub = String(spec.lower_third_subtitle || "").trim();
+
+        elKicker.textContent = kickerText;
+        elKickerRow.style.display = kickerText ? "flex" : "none";
+        elHeadline.textContent = titleText;
+        elHeadline.style.display = titleText ? "block" : "none";
+        elSubtitle.textContent = subtitleText;
+        elSubtitle.style.display = subtitleText ? "block" : "none";
+        if (!kickerText && !titleText && !subtitleText) {
+          elTitleBlock.style.display = "none";
+        }
+
+        const cues = Array.isArray(spec.cues) && spec.cues.length
+          ? spec.cues
+          : Array.isArray(timings.cues)
+            ? timings.cues
+            : [];
+
+        function clamp01(x) {
+          return x <= 0 ? 0 : x >= 1 ? 1 : x;
+        }
+
+        function easeOutCubic(x) {
+          const u = 1 - clamp01(x);
+          return 1 - u * u * u;
+        }
+
+        function windowAlpha(t, inStart, inDur, outStart, outDur) {
+          const aIn = inDur > 0 ? easeOutCubic((t - inStart) / inDur) : t >= inStart ? 1 : 0;
+          const aOut = outDur > 0 ? 1 - easeOutCubic((t - outStart) / outDur) : 1;
+          return clamp01(Math.min(aIn, aOut));
+        }
+
+        function activeCue(t) {
+          for (let i = 0; i < cues.length; i++) {
+            const c = cues[i];
+            const st = Number(c.start) || 0;
+            const en = Number(c.end) || totalDuration;
+            if (t >= st && t < en) return c;
+          }
+          return null;
+        }
+
+        function renderAt(rawTime) {
+          const t = Math.max(0, Math.min(totalDuration, Number(rawTime) || 0));
+          const progress = totalDuration > 0 ? clamp01(t / totalDuration) : 0;
+          const fadeOutStart = Math.max(1.2, totalDuration - 0.55);
+
+          const angle = 148 + progress * 18;
+          elBackdrop.style.background =
+            "linear-gradient(" + angle.toFixed(2) + "deg, #0b1222 0%, #090d17 48%, #131c2e 100%)";
+
+          const titleIn = easeOutCubic((t - 0.15) / 0.65);
+          const titleAlpha = windowAlpha(t, 0.15, 0.55, fadeOutStart, 0.45);
+          elTitleBlock.style.opacity = titleAlpha.toFixed(4);
+          elTitleBlock.style.transform =
+            "translate3d(0, " + ((1 - titleIn) * 24).toFixed(2) + "px, 0)";
+
+          const cue = activeCue(t);
+          const ltTitle = cue ? String(cue.title || cue.text || defaultLtTitle).trim() : defaultLtTitle;
+          const ltSub = cue ? String(cue.subtitle || defaultLtSub).trim() : defaultLtSub;
+          const hasLt = Boolean(ltTitle || ltSub);
+
+          if (!hasLt) {
+            elLowerThird.style.opacity = "0";
+          } else {
+            elLtTitle.textContent = ltTitle;
+            elLtTitle.style.display = ltTitle ? "block" : "none";
+            elLtSubtitle.textContent = ltSub;
+            elLtSubtitle.style.display = ltSub ? "block" : "none";
+            const ltStart = cue ? Number(cue.start) || 0 : 0.45;
+            const ltEnd = cue ? Math.max(ltStart + 0.4, (Number(cue.end) || totalDuration) - 0.2) : fadeOutStart;
+            const ltIn = easeOutCubic((t - ltStart) / 0.5);
+            const ltAlpha = windowAlpha(t, ltStart, 0.4, ltEnd, 0.35);
+            elLowerThird.style.opacity = ltAlpha.toFixed(4);
+            elLowerThird.style.transform =
+              "translate3d(" + ((1 - ltIn) * -28).toFixed(2) + "px, 0, 0)";
+          }
+
+          elProgressFill.style.transform = "scaleX(" + progress.toFixed(4) + ")";
+        }
+
+        let currentTime = 0;
+        let isPaused = true;
+        let rate = 1;
+
+        const tl = {
+          play: function () { isPaused = false; return tl; },
+          pause: function () { isPaused = true; return tl; },
+          paused: function (v) { if (arguments.length) { isPaused = Boolean(v); return tl; } return isPaused; },
+          seek: function (t) {
+            if (typeof t === "number" && Number.isFinite(t)) {
+              currentTime = Math.max(0, Math.min(totalDuration, t));
+              renderAt(currentTime);
+            }
+            return tl;
+          },
+          time: function (t) { return arguments.length ? tl.seek(t) : currentTime; },
+          progress: function (p) {
+            if (arguments.length && typeof p === "number" && Number.isFinite(p)) {
+              return tl.seek(p * totalDuration);
+            }
+            return totalDuration > 0 ? currentTime / totalDuration : 0;
+          },
+          duration: function () { return totalDuration; },
+          totalDuration: function () { return totalDuration; },
+          timeScale: function (r) { if (arguments.length && typeof r === "number") { rate = r; return tl; } return rate; },
+          add: function () { return tl; },
+          set: function () { return tl; },
+          getChildren: function () { return []; }
+        };
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines["main"] = tl;
+        window.addEventListener("hf-seek", function (e) {
+          if (e && e.detail && typeof e.detail.time === "number") {
+            tl.seek(e.detail.time);
+          }
+        });
+
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>
