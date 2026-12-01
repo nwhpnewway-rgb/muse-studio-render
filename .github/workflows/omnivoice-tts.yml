@@ -1,0 +1,458 @@
+name: omnivoice-tts
+
+on:
+  repository_dispatch:
+    types: [omnivoice-tts]
+  workflow_dispatch:
+    inputs:
+      spec_json:
+        description: "Optional JSON payload overriding fields below"
+        required: false
+        default: ""
+      task_id:
+        description: "Task identifier (alphanumeric, _, -)"
+        required: false
+        default: ""
+      film_id:
+        description: "Film identifier"
+        required: false
+        default: ""
+      voice_key:
+        description: "Voice profile key (prefix vi_ or en_)"
+        required: false
+        default: "vi_male"
+      voice_ref_wav_id:
+        description: "Drive file ID for 24 kHz voice reference WAV"
+        required: false
+        default: ""
+      voice_ref_txt_id:
+        description: "Optional Drive file ID for voice reference transcript"
+        required: false
+        default: ""
+      script_file_id:
+        description: "Drive file ID for narration script (.txt or .json)"
+        required: false
+        default: ""
+      target_folder_id:
+        description: "Target Drive folder ID for output artifacts"
+        required: false
+        default: ""
+      speed:
+        description: "Speech speed multiplier"
+        required: false
+        default: "1.0"
+      num_step:
+        description: "OmniVoice diffusion steps"
+        required: false
+        default: "32"
+
+concurrency:
+  group: omnivoice-${{ github.event.client_payload.task_id || github.event.inputs.task_id || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  HF_HOME: ${{ github.workspace }}/.hf
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse and validate payload
+        env:
+          CLIENT_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          INPUT_SPEC: ${{ github.event.inputs.spec_json || '' }}
+          INPUT_TASK_ID: ${{ github.event.inputs.task_id || '' }}
+          INPUT_FILM_ID: ${{ github.event.inputs.film_id || '' }}
+          INPUT_VOICE_KEY: ${{ github.event.inputs.voice_key || '' }}
+          INPUT_VOICE_REF_WAV_ID: ${{ github.event.inputs.voice_ref_wav_id || '' }}
+          INPUT_VOICE_REF_TXT_ID: ${{ github.event.inputs.voice_ref_txt_id || '' }}
+          INPUT_SCRIPT_FILE_ID: ${{ github.event.inputs.script_file_id || '' }}
+          INPUT_TARGET_FOLDER_ID: ${{ github.event.inputs.target_folder_id || '' }}
+          INPUT_SPEED: ${{ github.event.inputs.speed || '' }}
+          INPUT_NUM_STEP: ${{ github.event.inputs.num_step || '' }}
+          FALLBACK_FOLDER_ID: ${{ secrets.RESULTS_FOLDER_ID }}
+          FALLBACK_CALLBACK_URL: ${{ secrets.MUSE_EXP_CALLBACK_URL }}
+        run: |
+          mkdir -p work out
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          def parse_bool(val, default):
+              if val is None or str(val).strip() == "":
+                  return default
+              if isinstance(val, bool):
+                  return val
+              s = str(val).strip().lower()
+              if s in ("1", "true", "yes", "on"):
+                  return True
+              if s in ("0", "false", "no", "off"):
+                  return False
+              raise SystemExit("invalid_boolean_enforce_vn_guard")
+
+          payload = {}
+          raw_cp = os.environ.get("CLIENT_PAYLOAD", "").strip()
+          if raw_cp and raw_cp != "null":
+              cp = json.loads(raw_cp)
+              if isinstance(cp, dict):
+                  payload.update(cp)
+
+          raw_spec = os.environ.get("INPUT_SPEC", "").strip()
+          if raw_spec:
+              sp = json.loads(raw_spec)
+              if isinstance(sp, dict):
+                  payload.update(sp)
+
+          input_overrides = {
+              "task_id": os.environ.get("INPUT_TASK_ID", ""),
+              "film_id": os.environ.get("INPUT_FILM_ID", ""),
+              "voice_key": os.environ.get("INPUT_VOICE_KEY", ""),
+              "voice_ref_wav_id": os.environ.get("INPUT_VOICE_REF_WAV_ID", ""),
+              "voice_ref_txt_id": os.environ.get("INPUT_VOICE_REF_TXT_ID", ""),
+              "script_file_id": os.environ.get("INPUT_SCRIPT_FILE_ID", ""),
+              "target_folder_id": os.environ.get("INPUT_TARGET_FOLDER_ID", ""),
+              "speed": os.environ.get("INPUT_SPEED", ""),
+              "num_step": os.environ.get("INPUT_NUM_STEP", ""),
+          }
+          for key, val in input_overrides.items():
+              if val != "" and not payload.get(key):
+                  payload[key] = val
+
+          film_id = str(payload.get("film_id") or "").strip()
+          task_id = str(payload.get("task_id") or film_id or f"OV_{os.environ.get('GITHUB_RUN_ID', '0')}").strip()
+          if not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
+              raise SystemExit("invalid_task_id")
+
+          voice_key = str(payload.get("voice_key") or "vi_male").strip()
+          raw_lang = str(payload.get("lang") or "").strip().lower()
+          if raw_lang in ("vi", "en"):
+              lang = raw_lang
+          elif voice_key.lower().startswith("en"):
+              lang = "en"
+          else:
+              lang = "vi"
+
+          voice_ref_wav_id = str(payload.get("voice_ref_wav_id") or "").strip()
+          voice_ref_txt_id = str(payload.get("voice_ref_txt_id") or "").strip()
+          script_file_id = str(payload.get("script_file_id") or "").strip()
+          raw_script_text = payload.get("script_text")
+          if isinstance(raw_script_text, (list, dict)):
+              script_text = json.dumps(raw_script_text, ensure_ascii=False)
+          else:
+              script_text = str(raw_script_text or "")
+
+          if not voice_ref_wav_id:
+              raise SystemExit("missing_voice_ref_wav_id")
+          if not script_file_id and not script_text.strip():
+              raise SystemExit("missing_script_file_id_or_script_text")
+
+          speed = float(payload.get("speed") if payload.get("speed") not in (None, "") else 1.0)
+          num_step = int(payload.get("num_step") if payload.get("num_step") not in (None, "") else 32)
+          target_lufs = float(payload.get("target_lufs") if payload.get("target_lufs") not in (None, "") else -14.0)
+          min_duration = float(payload.get("min_duration") if payload.get("min_duration") not in (None, "") else 0.5)
+          pause_ms = int(payload.get("pause_ms") if payload.get("pause_ms") not in (None, "") else 220)
+          enforce_vn_guard = parse_bool(payload.get("enforce_vn_guard"), default=(lang == "vi"))
+
+          if not (0.5 <= speed <= 2.0):
+              raise SystemExit("invalid_speed")
+          if not (4 <= num_step <= 128):
+              raise SystemExit("invalid_num_step")
+          if not (-30.0 <= target_lufs <= -6.0):
+              raise SystemExit("invalid_target_lufs")
+
+          target_folder_id = str(payload.get("target_folder_id") or os.environ.get("FALLBACK_FOLDER_ID", "")).strip()
+          callback_url = str(payload.get("callback_url") or os.environ.get("FALLBACK_CALLBACK_URL", "")).strip()
+
+          for secret_val in (voice_ref_wav_id, voice_ref_txt_id, script_file_id, target_folder_id, callback_url):
+              if secret_val:
+                  print(f"::add-mask::{secret_val}", flush=True)
+
+          resolved = {
+              "task_id": task_id,
+              "film_id": film_id,
+              "voice_key": voice_key,
+              "lang": lang,
+              "voice_ref_wav_id": voice_ref_wav_id,
+              "voice_ref_txt_id": voice_ref_txt_id,
+              "script_file_id": script_file_id,
+              "script_text": script_text,
+              "speed": speed,
+              "num_step": num_step,
+              "target_lufs": target_lufs,
+              "min_duration": min_duration,
+              "pause_ms": pause_ms,
+              "enforce_vn_guard": enforce_vn_guard,
+              "target_folder_id": target_folder_id,
+              "callback_url": callback_url,
+          }
+          out_path = Path("work/payload.json")
+          out_path.write_text(json.dumps(resolved, ensure_ascii=False), encoding="utf-8")
+          os.chmod(out_path, 0o600)
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"TASK_ID={task_id}\n")
+              fh.write(f"FILM_ID={film_id}\n")
+              fh.write(f"LANG_ID={lang}\n")
+              fh.write(f"SPEED={speed}\n")
+              fh.write(f"NUM_STEP={num_step}\n")
+              fh.write(f"TARGET_LUFS={target_lufs:g}\n")
+              fh.write(f"MIN_DURATION={min_duration}\n")
+              fh.write(f"PAUSE_MS={pause_ms}\n")
+              fh.write(f"ENFORCE_VN_GUARD={'true' if enforce_vn_guard else 'false'}\n")
+
+          print(
+              f"payload_ok lang={lang} speed={speed} num_step={num_step} "
+              f"target_lufs={target_lufs:g} enforce_vn_guard={enforce_vn_guard}",
+              flush=True,
+          )
+          PY
+
+      - name: Setup Drive client
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: bash scripts/drive.sh setup
+
+      - name: Fetch voice reference and script
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          cfg = json.loads(Path("work/payload.json").read_text(encoding="utf-8"))
+          subprocess.run(
+              ["bash", "scripts/drive.sh", "fetch", cfg["voice_ref_wav_id"], "work/ref.wav"],
+              check=True,
+          )
+          if cfg.get("voice_ref_txt_id"):
+              subprocess.run(
+                  ["bash", "scripts/drive.sh", "fetch", cfg["voice_ref_txt_id"], "work/ref.txt"],
+                  check=True,
+              )
+          if cfg.get("script_file_id"):
+              subprocess.run(
+                  ["bash", "scripts/drive.sh", "fetch", cfg["script_file_id"], "work/script.input"],
+                  check=True,
+              )
+          else:
+              Path("work/script.input").write_text(cfg["script_text"], encoding="utf-8")
+          print("inputs_fetched", flush=True)
+          PY
+
+      - name: Pre-flight script and Vietnamese TTS guard
+        run: |
+          GUARD_FLAGS=()
+          if [[ "$ENFORCE_VN_GUARD" == "true" ]]; then
+            GUARD_FLAGS+=(--enforce-vn-guard)
+          fi
+          python3 scripts/omnivoice_tts.py \
+            --lang "$LANG_ID" \
+            --script-file work/script.input \
+            --speed "$SPEED" \
+            --num-step "$NUM_STEP" \
+            --pause-ms "$PAUSE_MS" \
+            --target-lufs "$TARGET_LUFS" \
+            "${GUARD_FLAGS[@]}" \
+            --out-wav "out/${TASK_ID}__voice.wav" \
+            --dry-run
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-omnivoice.txt
+
+      - name: Install system deps (ffmpeg)
+        run: |
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq ffmpeg time >/dev/null
+
+      - name: Install OmniVoice (CPU torch)
+        run: |
+          python -m pip install -q --upgrade pip
+          pip install -q torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -r requirements-omnivoice.txt
+          python -c "import torch, omnivoice; print('omnivoice_ready torch=' + torch.__version__)"
+
+      - name: Cache model weights
+        uses: actions/cache@v4
+        with:
+          path: .hf
+          key: omnivoice-hf-v1
+
+      - name: Synthesize 24 kHz PCM Mono voice
+        timeout-minutes: 75
+        run: |
+          EXTRA_FLAGS=()
+          if [[ -s work/ref.txt ]]; then
+            EXTRA_FLAGS+=(--voice-ref-txt work/ref.txt)
+          fi
+          if [[ "$ENFORCE_VN_GUARD" == "true" ]]; then
+            EXTRA_FLAGS+=(--enforce-vn-guard)
+          fi
+          python -u scripts/omnivoice_tts.py \
+            --voice-ref-wav work/ref.wav \
+            "${EXTRA_FLAGS[@]}" \
+            --lang "$LANG_ID" \
+            --script-file work/script.input \
+            --speed "$SPEED" \
+            --num-step "$NUM_STEP" \
+            --pause-ms "$PAUSE_MS" \
+            --target-lufs "$TARGET_LUFS" \
+            --out-wav "out/${TASK_ID}__voice.wav" \
+            --out-timings "out/${TASK_ID}__timings.json" \
+            --out-meta "out/${TASK_ID}__tts_meta.json"
+
+      - name: Audio QA gate (ffprobe + EBU R128)
+        run: |
+          python3 scripts/qa.py audio "out/${TASK_ID}__voice.wav" \
+            --sample-rate 24000 \
+            --channels 1 \
+            --min-duration "$MIN_DURATION" \
+            --lufs "$TARGET_LUFS" \
+            --lufs-tol 1.8 \
+            --out "out/${TASK_ID}__qa.json"
+
+      - name: Upload voice artifacts to Drive
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import time
+          from pathlib import Path
+
+          cfg = json.loads(Path("work/payload.json").read_text(encoding="utf-8"))
+          folder_id = cfg.get("target_folder_id", "").strip()
+          task_id = cfg["task_id"]
+          ids = {"voice_file_id": "", "timings_file_id": ""}
+
+          if folder_id:
+              env = dict(os.environ, RESULTS_FOLDER_ID=folder_id)
+              uploads = [
+                  (Path(f"out/{task_id}__voice.wav"), f"{task_id}__voice.wav"),
+                  (Path(f"out/{task_id}__timings.json"), f"{task_id}__timings.json"),
+                  (Path(f"out/{task_id}__qa.json"), f"{task_id}__qa.json"),
+                  (Path(f"out/{task_id}__tts_meta.json"), f"{task_id}__tts_meta.json"),
+              ]
+              for local_fp, remote_name in uploads:
+                  if local_fp.is_file():
+                      subprocess.run(
+                          ["bash", "scripts/drive.sh", "upload", str(local_fp), remote_name],
+                          env=env,
+                          check=True,
+                      )
+
+              def lookup_with_retry(name: str) -> str:
+                  for attempt in range(2):
+                      p = subprocess.run(
+                          ["bash", "scripts/drive.sh", "lookup", folder_id, name],
+                          text=True,
+                          capture_output=True,
+                          check=False,
+                      )
+                      fid = (p.stdout or "").strip()
+                      if fid:
+                          return fid
+                      if attempt == 0:
+                          time.sleep(2)
+                  return ""
+
+              ids["voice_file_id"] = lookup_with_retry(f"{task_id}__voice.wav")
+              ids["timings_file_id"] = lookup_with_retry(f"{task_id}__timings.json")
+              for val in ids.values():
+                  if val:
+                      print(f"::add-mask::{val}", flush=True)
+
+          out_ids = Path("work/upload_ids.json")
+          out_ids.write_text(json.dumps(ids), encoding="utf-8")
+          os.chmod(out_ids, 0o600)
+          print("drive_upload_done", flush=True)
+          PY
+
+      - name: Post silent callback
+        if: always()
+        env:
+          MUSE_EXP_CALLBACK_SECRET: ${{ secrets.MUSE_EXP_CALLBACK_SECRET }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          payload_fp = Path("work/payload.json")
+          if not payload_fp.is_file():
+              print("callback_skipped", flush=True)
+              raise SystemExit(0)
+
+          cfg = json.loads(payload_fp.read_text(encoding="utf-8"))
+          callback_url = cfg.get("callback_url", "").strip()
+          callback_secret = os.environ.get("MUSE_EXP_CALLBACK_SECRET", "").strip()
+          if not callback_url or not callback_secret:
+              print("callback_skipped", flush=True)
+              raise SystemExit(0)
+
+          ids = {"voice_file_id": "", "timings_file_id": ""}
+          ids_fp = Path("work/upload_ids.json")
+          if ids_fp.is_file():
+              ids.update(json.loads(ids_fp.read_text(encoding="utf-8")))
+
+          duration_sec = 0.0
+          lufs = None
+          qa_pass = False
+          qa_fp = Path(f"out/{cfg['task_id']}__qa.json")
+          if qa_fp.is_file():
+              qa = json.loads(qa_fp.read_text(encoding="utf-8"))
+              qa_pass = bool(qa.get("pass"))
+              lufs = qa.get("lufs")
+              duration_sec = float((qa.get("probe") or {}).get("duration") or 0.0)
+
+          job_ok = os.environ.get("JOB_STATUS", "") == "success" and qa_pass
+          status = "COMPLETED" if job_ok else "FAILED"
+
+          body = {
+              "action": "gha_voice_done",
+              "callback_secret": callback_secret,
+              "task_id": cfg["task_id"],
+              "film_id": cfg.get("film_id", ""),
+              "status": status,
+              "voice_file_id": ids.get("voice_file_id", ""),
+              "timings_file_id": ids.get("timings_file_id", ""),
+              "duration_sec": round(duration_sec, 3),
+              "lufs": lufs,
+              "run_url": os.environ.get("GITHUB_RUN_URL", ""),
+          }
+          req = urllib.request.Request(
+              callback_url,
+              data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+              headers={"Content-Type": "application/json; charset=utf-8"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=45):
+                  pass
+              print(f"callback_sent status={status}", flush=True)
+          except Exception as exc:
+              print(f"callback_error code={type(exc).__name__}", flush=True)
+              if job_ok:
+                  raise SystemExit(1)
+          PY
+
+      - name: Cleanup workspace
+        if: always()
+        run: rm -rf work out
