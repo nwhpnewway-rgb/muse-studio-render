@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <title>Promo Card Composition</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=Noto+Sans:wght@400;500;600;700&display=swap"
+    />
+    <style>
+      :root {
+        --canvas-w: 1080px;
+        --canvas-h: 1920px;
+        --accent: #38bdf8;
+        --accent-ink: #07111f;
+        --ink: #f8fafc;
+        --ink-muted: rgba(226, 232, 240, 0.8);
+        --card-bg: rgba(11, 18, 32, 0.84);
+        --card-border: rgba(148, 163, 184, 0.24);
+        --chip-bg: rgba(30, 41, 59, 0.72);
+        --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans", sans-serif;
+        --font-body: "Inter", "Noto Sans", sans-serif;
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: var(--canvas-w);
+        height: var(--canvas-h);
+        overflow: hidden;
+        background: #070b14;
+        color: var(--ink);
+        font-family: var(--font-body);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: geometricPrecision;
+      }
+
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      #bg-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        background: linear-gradient(145deg, #0b1325 0%, #080d18 52%, #0f1b2e 100%);
+      }
+
+      #bg-media {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        z-index: 2;
+      }
+
+      #scrim-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        background: linear-gradient(
+          180deg,
+          rgba(7, 11, 20, 0.56) 0%,
+          rgba(7, 11, 20, 0.22) 38%,
+          rgba(7, 11, 20, 0.42) 68%,
+          rgba(7, 11, 20, 0.88) 100%
+        );
+      }
+
+      #card-shell {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        top: 320px;
+        z-index: 5;
+        padding: 46px 44px;
+        border-radius: 28px;
+        background: var(--card-bg);
+        border: 1px solid var(--card-border);
+        box-shadow: 0 28px 64px rgba(2, 6, 23, 0.48);
+        display: flex;
+        flex-direction: column;
+        gap: 26px;
+      }
+
+      #card-accent-top {
+        width: 72px;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--accent);
+      }
+
+      #badge {
+        display: inline-flex;
+        align-self: flex-start;
+        padding: 10px 20px;
+        border-radius: 999px;
+        background: var(--accent);
+        color: var(--accent-ink);
+        font-family: var(--font-display);
+        font-size: 22px;
+        font-weight: 800;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        line-height: 1.2;
+      }
+
+      #card-title {
+        font-family: var(--font-display);
+        font-size: 62px;
+        font-weight: 800;
+        line-height: 1.16;
+        letter-spacing: -0.025em;
+        color: var(--ink);
+      }
+
+      #card-subtitle {
+        font-family: var(--font-body);
+        font-size: 30px;
+        font-weight: 400;
+        line-height: 1.48;
+        color: var(--ink-muted);
+      }
+
+      #highlights-list {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        margin-top: 8px;
+      }
+
+      .highlight-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        padding: 20px 24px;
+        border-radius: 16px;
+        background: var(--chip-bg);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+      }
+
+      .highlight-label {
+        font-family: var(--font-body);
+        font-size: 26px;
+        font-weight: 500;
+        color: var(--ink-muted);
+        line-height: 1.3;
+      }
+
+      .highlight-value {
+        font-family: var(--font-display);
+        font-size: 28px;
+        font-weight: 700;
+        color: var(--ink);
+        line-height: 1.3;
+        text-align: right;
+      }
+
+      #lower-third {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        bottom: 296px;
+        z-index: 6;
+        padding: 26px 32px;
+        border-radius: 18px;
+        background: var(--card-bg);
+        border: 1px solid var(--card-border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+      }
+
+      #cta-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      #cta-label {
+        font-family: var(--font-display);
+        font-size: 32px;
+        font-weight: 700;
+        color: var(--ink);
+        line-height: 1.25;
+      }
+
+      #cta-detail {
+        font-family: var(--font-body);
+        font-size: 24px;
+        font-weight: 400;
+        color: var(--ink-muted);
+        line-height: 1.35;
+      }
+
+      #cta-dot {
+        width: 14px;
+        height: 14px;
+        border-radius: 999px;
+        background: var(--accent);
+        flex-shrink: 0;
+      }
+
+      #progress-track {
+        position: absolute;
+        left: 96px;
+        right: 96px;
+        bottom: 256px;
+        height: 5px;
+        border-radius: 999px;
+        background: rgba(248, 250, 252, 0.16);
+        z-index: 7;
+        overflow: hidden;
+      }
+
+      #progress-fill {
+        width: 100%;
+        height: 100%;
+        background: var(--accent);
+        transform-origin: left center;
+      }
+
+      #root[data-aspect="landscape"] #card-shell {
+        left: 144px;
+        right: auto;
+        width: 1040px;
+        top: 120px;
+        padding: 38px 42px;
+        gap: 20px;
+      }
+
+      #root[data-aspect="landscape"] #card-title {
+        font-size: 54px;
+      }
+
+      #root[data-aspect="landscape"] #card-subtitle {
+        font-size: 26px;
+      }
+
+      #root[data-aspect="landscape"] #highlights-list {
+        flex-direction: row;
+        gap: 16px;
+      }
+
+      #root[data-aspect="landscape"] .highlight-row {
+        flex: 1;
+        flex-direction: column;
+        align-items: flex-start;
+        padding: 18px 20px;
+        gap: 8px;
+      }
+
+      #root[data-aspect="landscape"] .highlight-value {
+        text-align: left;
+      }
+
+      #root[data-aspect="landscape"] #lower-third {
+        left: 144px;
+        right: 144px;
+        bottom: 112px;
+        padding: 20px 28px;
+      }
+
+      #root[data-aspect="landscape"] #progress-track {
+        left: 144px;
+        right: 144px;
+        bottom: 84px;
+      }
+
+      #root[data-aspect="square"] #card-shell {
+        top: 112px;
+        padding: 34px 36px;
+        gap: 18px;
+      }
+
+      #root[data-aspect="square"] #card-title {
+        font-size: 48px;
+      }
+
+      #root[data-aspect="square"] #card-subtitle {
+        font-size: 24px;
+      }
+
+      #root[data-aspect="square"] .highlight-row {
+        padding: 14px 20px;
+      }
+
+      #root[data-aspect="square"] #lower-third {
+        bottom: 120px;
+        padding: 18px 26px;
+      }
+
+      #root[data-aspect="square"] #progress-track {
+        bottom: 92px;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="10"
+      data-width="1080"
+      data-height="1920"
+      data-fps="30"
+      data-aspect="portrait"
+    >
+      <div id="bg-backdrop" data-layout-ignore></div>
+      <!--__HF_BG_MEDIA__-->
+      <div id="scrim-layer" data-layout-ignore></div>
+
+      <article id="card-shell" aria-label="Feature callout card">
+        <div id="card-accent-top" data-layout-ignore></div>
+        <span id="badge">FEATURED RELEASE</span>
+        <h1 id="card-title">Sleek Visual Story Card</h1>
+        <p id="card-subtitle">Structured editorial callout designed for crisp high-contrast clarity.</p>
+        <div id="highlights-list"></div>
+      </article>
+
+      <footer id="lower-third" aria-label="Call to action lower third">
+        <div id="cta-copy">
+          <div id="cta-label">Explore the full showcase</div>
+          <div id="cta-detail">Deterministic 30fps broadcast mastering</div>
+        </div>
+        <span id="cta-dot" data-layout-ignore></span>
+      </footer>
+
+      <div id="progress-track" data-layout-ignore>
+        <div id="progress-fill"></div>
+      </div>
+    </div>
+
+    <script id="hf-data">
+      /*__HF_DATA_START__*/
+      window.__HF_SPEC__ = {
+        badge: "FEATURED RELEASE",
+        title: "Sleek Visual Story Card",
+        subtitle: "Structured editorial callout designed for crisp high-contrast clarity.",
+        highlights: [
+          { label: "Frame Rate", value: "30 fps Locked" },
+          { label: "Audio Master", value: "-14 LUFS" },
+          { label: "Typography", value: "Multi-Script Ready" }
+        ],
+        cta_label: "Explore the full showcase",
+        cta_detail: "Deterministic 30fps broadcast mastering",
+        accent_color: "#38bdf8",
+        accent_ink: "#07111f",
+        duration: 10
+      };
+      window.__HF_TIMINGS__ = { cues: [] };
+      /*__HF_DATA_END__*/
+    </script>
+
+    <script>
+      (function () {
+        const root = document.getElementById("root");
+        const spec = window.__HF_SPEC__ || {};
+        const totalDuration = Math.max(
+          1,
+          Number(root.getAttribute("data-duration")) || Number(spec.duration) || 10
+        );
+
+        const elBackdrop = document.getElementById("bg-backdrop");
+        const elCard = document.getElementById("card-shell");
+        const elBadge = document.getElementById("badge");
+        const elTitle = document.getElementById("card-title");
+        const elSubtitle = document.getElementById("card-subtitle");
+        const elHighlights = document.getElementById("highlights-list");
+        const elLowerThird = document.getElementById("lower-third");
+        const elCtaLabel = document.getElementById("cta-label");
+        const elCtaDetail = document.getElementById("cta-detail");
+        const elProgressFill = document.getElementById("progress-fill");
+
+        if (spec.accent_color) {
+          document.documentElement.style.setProperty("--accent", String(spec.accent_color));
+        }
+        if (spec.accent_ink) {
+          document.documentElement.style.setProperty("--accent-ink", String(spec.accent_ink));
+        }
+
+        const badgeText = String(spec.badge || spec.kicker || "").trim();
+        const titleText = String(spec.title || "").trim();
+        const subtitleText = String(spec.subtitle || "").trim();
+        const ctaLabelText = String(spec.cta_label || spec.lower_third_title || "").trim();
+        const ctaDetailText = String(spec.cta_detail || spec.lower_third_subtitle || "").trim();
+
+        elBadge.textContent = badgeText;
+        elBadge.style.display = badgeText ? "inline-flex" : "none";
+        elTitle.textContent = titleText;
+        elTitle.style.display = titleText ? "block" : "none";
+        elSubtitle.textContent = subtitleText;
+        elSubtitle.style.display = subtitleText ? "block" : "none";
+
+        const rawHighlights = Array.isArray(spec.highlights) ? spec.highlights.slice(0, 3) : [];
+        const rowEls = [];
+        elHighlights.textContent = "";
+        for (let i = 0; i < rawHighlights.length; i++) {
+          const item = rawHighlights[i];
+          const row = document.createElement("div");
+          row.className = "highlight-row";
+          if (typeof item === "string") {
+            const val = document.createElement("span");
+            val.className = "highlight-value";
+            val.textContent = item;
+            row.appendChild(val);
+          } else if (item && typeof item === "object") {
+            const lbl = document.createElement("span");
+            lbl.className = "highlight-label";
+            lbl.textContent = String(item.label || "").trim();
+            const val = document.createElement("span");
+            val.className = "highlight-value";
+            val.textContent = String(item.value || item.text || "").trim();
+            if (lbl.textContent) row.appendChild(lbl);
+            if (val.textContent) row.appendChild(val);
+          }
+          elHighlights.appendChild(row);
+          rowEls.push(row);
+        }
+        elHighlights.style.display = rowEls.length ? "flex" : "none";
+
+        elCtaLabel.textContent = ctaLabelText;
+        elCtaLabel.style.display = ctaLabelText ? "block" : "none";
+        elCtaDetail.textContent = ctaDetailText;
+        elCtaDetail.style.display = ctaDetailText ? "block" : "none";
+        const hasFooter = Boolean(ctaLabelText || ctaDetailText);
+        elLowerThird.style.display = hasFooter ? "flex" : "none";
+
+        function clamp01(x) {
+          return x <= 0 ? 0 : x >= 1 ? 1 : x;
+        }
+
+        function easeOutCubic(x) {
+          const u = 1 - clamp01(x);
+          return 1 - u * u * u;
+        }
+
+        function renderAt(rawTime) {
+          const t = Math.max(0, Math.min(totalDuration, Number(rawTime) || 0));
+          const progress = totalDuration > 0 ? clamp01(t / totalDuration) : 0;
+          const fadeOutStart = Math.max(1.4, totalDuration - 0.5);
+          const fadeOut = 1 - easeOutCubic((t - fadeOutStart) / 0.42);
+
+          const angle = 140 + progress * 22;
+          elBackdrop.style.background =
+            "linear-gradient(" + angle.toFixed(2) + "deg, #0b1325 0%, #080d18 52%, #122138 100%)";
+
+          const cardIn = easeOutCubic((t - 0.12) / 0.55);
+          const cardAlpha = clamp01(Math.min(cardIn, fadeOut));
+          elCard.style.opacity = cardAlpha.toFixed(4);
+          elCard.style.transform = "translate3d(0, " + ((1 - cardIn) * 32).toFixed(2) + "px, 0)";
+
+          for (let i = 0; i < rowEls.length; i++) {
+            const st = 0.55 + i * 0.22;
+            const p = easeOutCubic((t - st) / 0.4);
+            rowEls[i].style.opacity = clamp01(Math.min(p, fadeOut)).toFixed(4);
+            rowEls[i].style.transform = "translate3d(" + ((1 - p) * -22).toFixed(2) + "px, 0, 0)";
+          }
+
+          if (hasFooter) {
+            const ftIn = easeOutCubic((t - 0.48) / 0.5);
+            elLowerThird.style.opacity = clamp01(Math.min(ftIn, fadeOut)).toFixed(4);
+            elLowerThird.style.transform = "translate3d(0, " + ((1 - ftIn) * 24).toFixed(2) + "px, 0)";
+          }
+
+          elProgressFill.style.transform = "scaleX(" + progress.toFixed(4) + ")";
+        }
+
+        let currentTime = 0;
+        let isPaused = true;
+        let rate = 1;
+
+        const tl = {
+          play: function () { isPaused = false; return tl; },
+          pause: function () { isPaused = true; return tl; },
+          paused: function (v) { if (arguments.length) { isPaused = Boolean(v); return tl; } return isPaused; },
+          seek: function (t) {
+            if (typeof t === "number" && Number.isFinite(t)) {
+              currentTime = Math.max(0, Math.min(totalDuration, t));
+              renderAt(currentTime);
+            }
+            return tl;
+          },
+          time: function (t) { return arguments.length ? tl.seek(t) : currentTime; },
+          progress: function (p) {
+            if (arguments.length && typeof p === "number" && Number.isFinite(p)) {
+              return tl.seek(p * totalDuration);
+            }
+            return totalDuration > 0 ? currentTime / totalDuration : 0;
+          },
+          duration: function () { return totalDuration; },
+          totalDuration: function () { return totalDuration; },
+          timeScale: function (r) { if (arguments.length && typeof r === "number") { rate = r; return tl; } return rate; },
+          add: function () { return tl; },
+          set: function () { return tl; },
+          getChildren: function () { return []; }
+        };
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines["main"] = tl;
+        window.addEventListener("hf-seek", function (e) {
+          if (e && e.detail && typeof e.detail.time === "number") {
+            tl.seek(e.detail.time);
+          }
+        });
+
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>

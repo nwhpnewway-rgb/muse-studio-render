@@ -1,0 +1,393 @@
+name: hyperframes-render
+
+on:
+  repository_dispatch:
+    types: [hyperframes-render]
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: "Sanitized task ID"
+        required: false
+        default: ""
+      film_id:
+        description: "Optional film ID for control-plane correlation"
+        required: false
+        default: ""
+      spec_file_id:
+        description: "Drive file ID of composition spec JSON"
+        required: false
+        default: ""
+      voice_file_id:
+        description: "Optional Drive file ID of OmniVoice WAV"
+        required: false
+        default: ""
+      timings_file_id:
+        description: "Optional Drive file ID of timings.json / tts_meta.json"
+        required: false
+        default: ""
+      bgm_file_id:
+        description: "Optional Drive file ID of BGM track"
+        required: false
+        default: ""
+      bg_media_file_id:
+        description: "Optional Drive file ID of background video or image"
+        required: false
+        default: ""
+      custom_zip_file_id:
+        description: "Optional Drive file ID of custom HyperFrames template zip"
+        required: false
+        default: ""
+      template_id:
+        description: "Template ID override (clean_cinema | kinetic_caption | promo_card)"
+        required: false
+        default: ""
+      template:
+        description: "Legacy alias for template_id"
+        required: false
+        default: ""
+      ratio:
+        description: "Aspect ratio override (9:16 | 16:9 | 1:1)"
+        required: false
+        default: ""
+      bgm_volume:
+        description: "Optional BGM volume override (0.04..0.45)"
+        required: false
+        default: ""
+      fps:
+        description: "Frame rate override"
+        required: false
+        default: "30"
+      quality:
+        description: "Render quality (draft | standard | high)"
+        required: false
+        default: "high"
+      target_folder_id:
+        description: "Optional Drive target folder ID"
+        required: false
+        default: ""
+      callback_url:
+        description: "Optional callback URL"
+        required: false
+        default: ""
+
+concurrency:
+  group: hf-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  HYPERFRAMES_VERSION: "0.9.37"
+  DO_NOT_TRACK: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare dispatch context
+        env:
+          CLIENT_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          INPUTS_JSON: ${{ toJson(github.event.inputs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p work_hf out_hf
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          raw = os.environ.get("INPUTS_JSON" if event_name == "workflow_dispatch" else "CLIENT_PAYLOAD", "{}")
+          data = json.loads(raw or "{}") if raw else {}
+          if not isinstance(data, dict):
+              data = {}
+
+          MASK_KEYS = (
+              "spec_file_id",
+              "voice_file_id",
+              "timings_file_id",
+              "bgm_file_id",
+              "bg_media_file_id",
+              "custom_zip_file_id",
+              "target_folder_id",
+              "callback_url",
+          )
+          for key in MASK_KEYS:
+              val = str(data.get(key) or "").strip()
+              if val:
+                  print(f"::add-mask::{val}", flush=True)
+
+          raw_task = str(data.get("task_id") or f"hf_{os.environ.get('RUN_ID', 'job')}").strip()
+          if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw_task):
+              raise SystemExit("invalid_task_id")
+          data["task_id"] = raw_task
+
+          dispatch_path = Path("work_hf/dispatch.json")
+          dispatch_path.write_text(json.dumps(data), encoding="utf-8")
+          os.chmod(dispatch_path, 0o600)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"TASK_ID={raw_task}\n")
+          PY
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install system deps (FFmpeg & Noto fonts)
+        run: |
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-dejavu-core fontconfig unzip >/dev/null
+          fc-cache -f >/dev/null
+
+      - name: Cache HyperFrames & Chromium browsers
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/hyperframes
+            ~/.cache/puppeteer
+            ~/.cache/ms-playwright
+          key: hf-browser-${{ env.HYPERFRAMES_VERSION }}-${{ runner.os }}
+
+      - name: Install HyperFrames & Chromium
+        run: |
+          npm install -g "hyperframes@${HYPERFRAMES_VERSION}" --no-fund --no-audit >/dev/null
+          hyperframes browser ensure >/dev/null
+          npx --yes playwright install chromium --with-deps >/dev/null 2>&1 || npx --yes playwright install chromium >/dev/null
+
+      - name: Setup Drive client
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: bash scripts/drive.sh setup
+
+      - name: Fetch composition inputs
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          dispatch = json.loads(Path("work_hf/dispatch.json").read_text(encoding="utf-8"))
+
+          def mask(val: str) -> None:
+              v = str(val or "").strip()
+              if v:
+                  print(f"::add-mask::{v}", flush=True)
+
+          def fetch(fid: str, out: str) -> None:
+              mask(fid)
+              subprocess.run(["bash", "scripts/drive.sh", "fetch", fid, out], check=True)
+
+          spec_path = Path("work_hf/spec.json")
+          spec_fid = str(dispatch.get("spec_file_id") or "").strip()
+          if spec_fid:
+              fetch(spec_fid, str(spec_path))
+          elif isinstance(dispatch.get("spec"), dict):
+              spec_path.write_text(json.dumps(dispatch["spec"], ensure_ascii=False), encoding="utf-8")
+          else:
+              raise SystemExit("missing_spec")
+          os.chmod(spec_path, 0o600)
+
+          spec = json.loads(spec_path.read_text(encoding="utf-8"))
+          for key in (
+              "spec_file_id",
+              "voice_file_id",
+              "timings_file_id",
+              "bgm_file_id",
+              "bg_media_file_id",
+              "custom_zip_file_id",
+              "target_folder_id",
+              "callback_url",
+          ):
+              mask(spec.get(key) or "")
+
+          # Merge contract dispatch overrides into spec.json
+          tpl_override = str(dispatch.get("template_id") or dispatch.get("template") or "").strip()
+          if tpl_override:
+              spec["template_id"] = tpl_override
+          ratio_override = str(dispatch.get("ratio") or "").strip()
+          if ratio_override:
+              spec["ratio"] = ratio_override
+              spec.pop("width", None)
+              spec.pop("height", None)
+          bgm_vol_raw = dispatch.get("bgm_volume")
+          if bgm_vol_raw not in (None, ""):
+              spec["bgm_volume"] = float(bgm_vol_raw)
+          film_id_override = str(dispatch.get("film_id") or "").strip()
+          if film_id_override:
+              spec["film_id"] = film_id_override
+
+          spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+          os.chmod(spec_path, 0o600)
+
+          def pick_id(key: str) -> str:
+              return str(dispatch.get(key) or spec.get(key) or "").strip()
+
+          optional_files = [
+              ("voice_file_id", "work_hf/voice.wav"),
+              ("timings_file_id", "work_hf/timings.json"),
+              ("bgm_file_id", "work_hf/bgm.audio"),
+              ("custom_zip_file_id", "work_hf/custom_template.zip"),
+          ]
+          for key, dst in optional_files:
+              fid = pick_id(key)
+              if fid:
+                  fetch(fid, dst)
+
+          bg_fid = pick_id("bg_media_file_id")
+          if bg_fid:
+              bg_ext = str(dispatch.get("bg_media_ext") or spec.get("bg_media_ext") or ".mp4").strip().lower()
+              if not bg_ext.startswith("."):
+                  bg_ext = "." + bg_ext
+              fetch(bg_fid, f"work_hf/bg_media{bg_ext}")
+          PY
+
+      - name: Render & QA gate
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, subprocess, sys
+          from pathlib import Path
+
+          dispatch = json.loads(Path("work_hf/dispatch.json").read_text(encoding="utf-8"))
+          cmd = [
+              sys.executable,
+              "scripts/render_hyperframes.py",
+              "--spec", "work_hf/spec.json",
+              "--task-id", os.environ["TASK_ID"],
+              "--work-dir", "work_hf",
+              "--out-dir", "out_hf",
+          ]
+          if Path("work_hf/voice.wav").is_file():
+              cmd += ["--voice", "work_hf/voice.wav"]
+          if Path("work_hf/timings.json").is_file():
+              cmd += ["--timings", "work_hf/timings.json"]
+          if Path("work_hf/bgm.audio").is_file():
+              cmd += ["--bgm", "work_hf/bgm.audio"]
+          if Path("work_hf/custom_template.zip").is_file():
+              cmd += ["--custom-zip", "work_hf/custom_template.zip"]
+          bg_matches = sorted(glob.glob("work_hf/bg_media.*"))
+          if bg_matches:
+              cmd += ["--bg-media", bg_matches[0]]
+
+          tpl = str(dispatch.get("template_id") or dispatch.get("template") or "").strip()
+          if tpl:
+              cmd += ["--template", tpl]
+          ratio = str(dispatch.get("ratio") or "").strip()
+          if ratio:
+              cmd += ["--ratio", ratio]
+          if dispatch.get("bgm_volume") not in (None, ""):
+              cmd += ["--bgm-volume", str(float(dispatch["bgm_volume"]))]
+          if dispatch.get("fps") not in (None, ""):
+              cmd += ["--fps", str(int(dispatch["fps"]))]
+          if dispatch.get("quality"):
+              cmd += ["--quality", str(dispatch["quality"])]
+
+          subprocess.run(cmd, check=True)
+
+          qa_path = Path(f"out_hf/{os.environ['TASK_ID']}__qa.json")
+          qa_data = json.loads(qa_path.read_text(encoding="utf-8"))
+          if not qa_data.get("pass"):
+              raise SystemExit("qa_gate_failed")
+          PY
+
+      - name: Upload outputs & post callback
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          RESULTS_FOLDER_ID: ${{ secrets.RESULTS_FOLDER_ID }}
+          MUSE_EXP_CALLBACK_URL: ${{ secrets.MUSE_EXP_CALLBACK_URL }}
+          MUSE_EXP_CALLBACK_SECRET: ${{ secrets.MUSE_EXP_CALLBACK_SECRET }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          import render_hyperframes as rh
+
+          def mask(val: str) -> None:
+              v = str(val or "").strip()
+              if v:
+                  print(f"::add-mask::{v}", flush=True)
+
+          def lookup_retry(folder_id: str, name: str) -> str:
+              for attempt in range(2):
+                  p = subprocess.run(
+                      ["bash", "scripts/drive.sh", "lookup", folder_id, name],
+                      text=True,
+                      capture_output=True,
+                      check=False,
+                  )
+                  fid = (p.stdout or "").strip()
+                  if fid:
+                      mask(fid)
+                      return fid
+                  if attempt == 0:
+                      time.sleep(2)
+              return ""
+
+          task_id = os.environ.get("TASK_ID", "hf_job")
+          dispatch = json.loads(Path("work_hf/dispatch.json").read_text(encoding="utf-8")) if Path("work_hf/dispatch.json").is_file() else {}
+          spec = json.loads(Path("work_hf/spec.json").read_text(encoding="utf-8")) if Path("work_hf/spec.json").is_file() else {}
+          report_path = Path(f"out_hf/{task_id}__report.json")
+          report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+
+          succeeded = os.environ.get("JOB_STATUS") == "success" and bool(report.get("qa_pass"))
+          target_folder_id = str(dispatch.get("target_folder_id") or spec.get("target_folder_id") or os.environ.get("RESULTS_FOLDER_ID") or "").strip()
+          mask(target_folder_id)
+
+          final_file_id = ""
+          qa_sheet_file_id = ""
+
+          if succeeded and target_folder_id:
+              env = dict(os.environ, RESULTS_FOLDER_ID=target_folder_id)
+              to_upload = [
+                  Path(report.get("output_path") or ""),
+                  Path(report.get("qa_sheet_path") or ""),
+                  Path(report.get("qa_json_path") or ""),
+                  report_path,
+              ]
+              for fp in to_upload:
+                  if fp.is_file():
+                      subprocess.run(["bash", "scripts/drive.sh", "upload", str(fp), fp.name], env=env, check=True)
+
+              out_name = report.get("filename") or ""
+              if out_name:
+                  final_file_id = lookup_retry(target_folder_id, out_name)
+
+              qa_sheet = Path(report.get("qa_sheet_path") or "")
+              if qa_sheet.is_file():
+                  qa_sheet_file_id = lookup_retry(target_folder_id, qa_sheet.name)
+
+          callback_url = str(dispatch.get("callback_url") or spec.get("callback_url") or os.environ.get("MUSE_EXP_CALLBACK_URL") or "").strip()
+          mask(callback_url)
+          callback_secret = os.environ.get("MUSE_EXP_CALLBACK_SECRET", "")
+          payload = {
+              "task_id": task_id,
+              "film_id": str(dispatch.get("film_id") or spec.get("film_id") or "").strip(),
+              "status": "COMPLETED" if succeeded else "FAILED",
+              "final_file_id": final_file_id,
+              "qa_sheet_file_id": qa_sheet_file_id,
+              "filename": report.get("filename", ""),
+              "duration_sec": report.get("duration_sec", 0),
+              "width": report.get("width", 0),
+              "height": report.get("height", 0),
+              "lufs": report.get("lufs"),
+              "qa_pass": bool(report.get("qa_pass", False)),
+              "run_url": os.environ.get("GITHUB_RUN_URL", ""),
+              "error": "" if succeeded else "hyperframes_render_or_qa_failed",
+          }
+          rh.send_callback(callback_url, callback_secret, payload)
+          print("done", flush=True)
+          PY
+
+      - name: Cleanup workspace
+        if: always()
+        run: rm -rf work_hf out_hf

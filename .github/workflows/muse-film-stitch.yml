@@ -6,8 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       spec_json:
-        description: "spec"
-        required: true
+        description: "Inline stitch spec JSON"
+        required: false
+        default: ""
+      spec_file_id:
+        description: "Optional Drive file ID of stitch spec JSON"
+        required: false
+        default: ""
 
 concurrency:
   group: stitch-${{ github.run_id }}
@@ -35,15 +40,75 @@ jobs:
         env:
           CLIENT_PAYLOAD: ${{ toJson(github.event.client_payload) }}
           INPUT_SPEC: ${{ github.event.inputs.spec_json || '' }}
+          INPUT_SPEC_FILE_ID: ${{ github.event.inputs.spec_file_id || '' }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          RESULTS_FOLDER_ID: ${{ secrets.RESULTS_FOLDER_ID }}
+          MUSE_EXP_CALLBACK_URL: ${{ secrets.MUSE_EXP_CALLBACK_URL }}
           MUSE_EXP_CALLBACK_SECRET: ${{ secrets.MUSE_EXP_CALLBACK_SECRET }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p work_stitch
-          if [[ -n "$INPUT_SPEC" ]]; then
-            printf '%s' "$INPUT_SPEC" > work_stitch/spec.json
-          else
-            printf '%s' "$CLIENT_PAYLOAD" > work_stitch/spec.json
-          fi
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          def mask(val: str) -> None:
+              v = str(val or "").strip()
+              if v:
+                  print(f"::add-mask::{v}", flush=True)
+
+          input_spec = os.environ.get("INPUT_SPEC", "").strip()
+          input_fid = os.environ.get("INPUT_SPEC_FILE_ID", "").strip()
+          client_raw = os.environ.get("CLIENT_PAYLOAD", "").strip()
+          spec_path = Path("work_stitch/spec.json")
+
+          mask(input_fid)
+
+          if input_spec:
+              spec_path.write_text(input_spec, encoding="utf-8")
+          elif input_fid:
+              subprocess.run(["bash", "scripts/drive.sh", "fetch", input_fid, str(spec_path)], check=True)
+          else:
+              payload = json.loads(client_raw or "{}")
+              if isinstance(payload, dict):
+                  mask(payload.get("spec_file_id") or "")
+                  mask(payload.get("target_folder_id") or "")
+                  mask(payload.get("callback_url") or "")
+              if isinstance(payload, dict) and payload.get("spec_file_id") and not payload.get("scenes"):
+                  subprocess.run(["bash", "scripts/drive.sh", "fetch", str(payload["spec_file_id"]), str(spec_path)], check=True)
+              else:
+                  spec_path.write_text(client_raw or "{}", encoding="utf-8")
+          os.chmod(spec_path, 0o600)
+
+          spec = json.loads(spec_path.read_text(encoding="utf-8"))
+          if isinstance(spec, dict):
+              for key in (
+                  "spec_file_id",
+                  "target_folder_id",
+                  "callback_url",
+                  "bgm_file_id",
+                  "narration_file_id",
+                  "overlay_video_file_id",
+              ):
+                  mask(spec.get(key) or "")
+              for sc in spec.get("scenes") or []:
+                  if isinstance(sc, dict):
+                      mask(sc.get("file_id") or "")
+                      mask(sc.get("voice_file_id") or "")
+          PY
           python3 scripts/muse_film_stitch.py --spec work_stitch/spec.json --work-dir work_stitch
-          rm -rf work_stitch
+          python3 - <<'PY'
+          import glob, json
+          from pathlib import Path
+
+          qa_files = sorted(glob.glob("work_stitch/QA_REPORT_*.json"))
+          if not qa_files:
+              raise SystemExit("missing_qa_report")
+          qa_data = json.loads(Path(qa_files[0]).read_text(encoding="utf-8"))
+          if not qa_data.get("pass"):
+              raise SystemExit("qa_gate_failed")
+          PY
+
+      - name: cleanup
+        if: always()
+        run: rm -rf work_stitch
